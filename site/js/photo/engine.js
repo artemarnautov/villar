@@ -43,7 +43,11 @@ export function poseString(v) {
       const p = v.pose();
       const gl = v.debug?.renderer?.domElement;
       const aspect = gl ? gl.width / Math.max(1, gl.height) : (v.debug?.camera?.aspect || 0);
-      if (p?.key) return `${String(p.key).replace(/[^a-z0-9_:;,.|-]/gi, '')};a:${fmt(aspect, 0.01, 2)};m:${cut ? 1 : 0}${itemTurn(v)}`;
+      // every desktop stage is 21:9 and every upright phone's 3:4 (css): a few pixels of rounding must not make a
+      // different view, so an aspect within 2 % of either is written as that one, in the engine's key and in ours
+      const snap = (a) => (Math.abs(a / (7 / 3) - 1) < 0.02 ? '2.33' : Math.abs(a / 0.75 - 1) < 0.02 ? '0.75' : null);
+      const key = String(p.key).replace(/\|a([0-9.]+)\|/, (m, x) => (snap(Number(x)) ? `|a${snap(Number(x))}|` : m));
+      if (p?.key) return `${key.replace(/[^a-z0-9_:;,.|-]/gi, '')};a:${snap(aspect) || fmt(aspect, 0.01, 2)};m:${cut ? 1 : 0}${itemTurn(v)}`;
     }
     const cam = v.debug?.camera;
     if (!cam) return null;

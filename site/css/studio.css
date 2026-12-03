@@ -30,6 +30,18 @@ html.has-assistant { --stage-reserve: 300px; }
 @supports (height: 1svh) {
   .stage { height: clamp(440px, calc(100svh - var(--nav-h) - var(--stage-reserve, 232px)), 820px); }
 }
+/* One cinematic 21:9 frame on every desktop (and a 3:4 one on every phone held upright, below): the same view is the
+   same picture on every screen, so a view's stored 4K photograph fits them all (photo layer, docs/ART.md §0).
+   Tablets in portrait and phones on their side keep the old box. */
+@media (min-width: 1000px) {
+  .stage {
+    height: auto;
+    aspect-ratio: 21 / 9;
+    width: min(100%, calc((100vh - var(--nav-h) - 96px) * 21 / 9));
+    margin-inline: auto;
+  }
+  @supports (height: 1svh) { .stage { width: min(100%, calc((100svh - var(--nav-h) - 96px) * 21 / 9)); } }
+}
 .stage-canvas { position: absolute; inset: 0; z-index: 0; }
 .stage-canvas canvas { width: 100% !important; height: 100% !important; display: block; }
 
@@ -948,6 +960,10 @@ html.hud-open #budget:is(:hover, :focus-within) { opacity: 1; }
     border-radius: var(--r-l);
   }
   @supports (height: 1svh) { .stage { height: max(420px, min(68svh, 620px)); } }
+  @media (orientation: portrait) {
+    .stage { height: auto; aspect-ratio: 3 / 4; }
+    @supports (height: 1svh) { .stage { height: auto; } }
+  }
   .stage-top-r { top: 12px; right: 12px; gap: 6px; }
   .time-seg { display: none !important; }
   .time-cycle { display: inline-flex; padding: 0 14px 0 12px; }
