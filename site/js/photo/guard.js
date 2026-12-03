@@ -92,7 +92,9 @@ export function compare(a, b, opts = {}) {
   for (let ty = 0; ty < TY; ty++) for (let tx = 0; tx < TX; tx++) {
     const x0 = Math.floor((tx * w) / TX), x1 = Math.floor(((tx + 1) * w) / TX), y0 = Math.floor((ty * h) / TY), y1 = Math.floor(((ty + 1) * h) / TY);
     const r = hitRate(a.E, DB, w, h, 0, 0, m, x0, y0, x1, y1);
-    if (r.tot >= 30) tileMin = Math.min(tileMin, r.hit / r.tot);
+    // a tile counts when it holds a real share of the frame's edges: one stray line (a picture's edge at the
+    // border, ~1 % of the edges) moving by 2 px must not veto a photo that matches everywhere else
+    if (r.tot >= Math.max(30, 0.03 * (a.n || 0))) tileMin = Math.min(tileMin, r.hit / r.tot);
   }
   const shifted = (bx || by) && best - f0 >= g.shiftMargin;
   const ok = f0 >= g.minF1 && !shifted && tileMin >= g.minTile;
