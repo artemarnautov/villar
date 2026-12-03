@@ -725,7 +725,7 @@ export default async function handler(req, res) {
     if (found.row || found.pending) return send(res, 200, { queued: false, have: true, key: keys[0] });
     try {
       await saveFrame(db, keys[0], frame, st, items);
-      await db.call('/rest/v1/photo_jobs', { method: 'POST', body: JSON.stringify({ kind: 'preset', params: { from: keys[0], size: '4K', model: primary } }), headers: { 'content-type': 'application/json', prefer: 'return=minimal' } });
+      await db.call('/rest/v1/photo_jobs', { method: 'POST', body: JSON.stringify({ kind: 'preset', params: { from: keys[0], size: '4K', model: primary, ...(liveConfig().prepare?.refs === false ? { refs: false } : {}) } }), headers: { 'content-type': 'application/json', prefer: 'return=minimal' } });
     } catch (e) { console.error(`[photo] prepare failed: ${e.message}`); return send(res, 200, { error: 'store_failed' }); }
     return send(res, 200, { queued: true, key: keys[0] });
   }

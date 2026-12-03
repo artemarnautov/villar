@@ -75,11 +75,13 @@ const jsonEnv = (k) => { try { const v = JSON.parse(env(k) || '{}'); return v &&
 //   models    { "nano_banana_2_1": { "path": "…", "t2i": "…", "images": "image_urls" } }   (merged over HIGGSFIELD_MODELS)
 //   order     { "default": ["higgsfield:grok_image_2", …], "hero": […], "plate": […] }      (else env PHOTO_MODELS …)
 //   caps.maxUsd / caps.maxUsdVisitor   the most one call may cost by the provider's estimate (0.6 / 0.2)
+//   prepare   { "refs": false }   presets queued by the pilot prepare op: no product reference photos (they make the
+//             model re-compose the shot: wider, completed items); the frame alone keeps the framing
 // Read with a 30 s in-memory cache. A read error (or no table yet) means visitors off and no pilots; the last good
 // overrides (caps, ab, cost, models) stay in use.
 const CONFIG_TTL_MS = 30_000;
 const SESSION_RE = /^[a-z0-9]{8,40}$/i;
-const cfg = { at: 0, ok: false, visitors: false, pilots: new Set(), caps: null, ab: null, cost: {}, models: {}, order: {}, names: [] };
+const cfg = { at: 0, ok: false, visitors: false, pilots: new Set(), caps: null, ab: null, cost: {}, models: {}, order: {}, prepare: {}, names: [] };
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
 export async function loadConfig(db, { force = false } = {}) {
   if (!force && Date.now() - cfg.at < CONFIG_TTL_MS) return cfg;
@@ -99,6 +101,7 @@ export async function loadConfig(db, { force = false } = {}) {
     cfg.cost = obj(m.get('cost')) || {};
     cfg.models = obj(m.get('models')) || {};
     cfg.order = obj(m.get('order')) || {};
+    cfg.prepare = obj(m.get('prepare')) || {}; // { refs: false } → prepared presets are re-shot from the frame alone
     cfg.names = ['caps', 'ab', 'cost', 'models', 'order'].filter((k) => m.has(k) && m.get(k) != null && (typeof m.get(k) !== 'object' || Object.keys(m.get(k)).length));
   } catch (e) {
     cfg.ok = false; cfg.visitors = false; cfg.pilots = new Set();
