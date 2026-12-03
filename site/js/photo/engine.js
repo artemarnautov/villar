@@ -34,10 +34,35 @@ export function busyReason(v, { ignoreRunning = false } = {}) {
   } catch { return 'error'; }
 }
 
+/**
+ * The named view the camera rests on, or null: the view is still selected (the user hasn't moved off it), nothing is
+ * focused, and the camera is within 3 cm / 0.4° of where that view lands (a skipped intro stops short of it).
+ */
+function restingView(v) {
+  try {
+    const name = v.view, c = v.debug?.controls;
+    if (typeof name !== 'string' || name === 'top' || v.focused || !c || c.mode !== 'walk' || typeof c.poseOf !== 'function') return null;
+    const want = c.poseOf(name), s = c.state;
+    if (want?.mode !== 'walk' || !s?.pos) return null;
+    const tol = 0.4 * (Math.PI / 180);
+    const dYaw = Math.abs(Math.atan2(Math.sin(s.yaw - want.yaw), Math.cos(s.yaw - want.yaw)));
+    return s.pos.distanceTo(want.pos) <= 0.03 && dYaw <= tol && Math.abs(s.pitch - want.pitch) <= tol ? name : null;
+  } catch { return null; }
+}
+
 /** Quantised camera pose: the part of the cache key that says "same view". */
 export function poseString(v) {
   try {
     const cut = !!(v.debug?.arch?.cutGroup?.visible) || v.view === 'top';
+    // a named view at rest is keyed by its NAME: its float pose differs by a few mm between machines (intro spring,
+    // frame timing) and used to split one view into several keys, so a view's prepared photo was found by chance
+    const named = restingView(v);
+    if (named) {
+      const gl = v.debug?.renderer?.domElement;
+      const a = gl ? gl.width / Math.max(1, gl.height) : (v.debug?.camera?.aspect || 0);
+      const sa = Math.abs(a / (7 / 3) - 1) < 0.02 ? '2.33' : Math.abs(a / 0.75 - 1) < 0.02 ? '0.75' : fmt(a, 0.01, 2);
+      return `v:${named};a:${sa};m:${cut ? 1 : 0}`;
+    }
     if (typeof v.pose === 'function') {
       // the engine's key (5 cm, 0.5°, fov 0.5°, lens shift 1 %) + what it leaves out: stage aspect, dollhouse, item turn
       const p = v.pose();

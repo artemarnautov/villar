@@ -778,6 +778,8 @@ export function createCameraController({ camera, dom, layout, colliders = [], on
 
   Object.defineProperties(api, Object.getOwnPropertyDescriptors({
     state, update, setView, intro, introPlace, cancelIntro, get introActive() { return !!state.transition?.intro; }, walkTo, focusOn, unfocus, resize, resolve, freeSpot, focusTiltZoom,
+    /** Read-only: the pose a named view lands on at the current stage aspect (the photo layer's canonical view key). */
+    poseOf: (name) => poseForView(name),
     /** Back to the framing pose's tilt / zoom (inspect reset). */
     resetFocusView() { const fo = state.focus; if (!fo) return; fo.pitch = fo.pitch0 ?? fo.pitch; fo.dist = fo.dist0; fo.banded = false; applyFocusCamera(); },
     get mode() { return state.transition ? 'transition' : state.mode; },
