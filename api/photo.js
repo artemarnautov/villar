@@ -198,6 +198,21 @@ async function lookup(db, keys) {
   return { row: null, unstable: !!(primary && primary.rejects >= UNSTABLE_REJECTS && recent) };
 }
 
+// a stored photo's living loop (kind plate-video, key living:<photo file name, first 64 chars>), if one was made for it
+// (api/plate.js runLoopJob with params.src): the client plays it over the photo. 10-minute memo per photo file.
+const livingMemo = new Map();
+async function livingOf(db, row) {
+  const name = String(row?.path || '').split('/').pop().slice(0, 64);
+  if (!/^[a-f0-9]{64}$/.test(name)) return null;
+  const m = livingMemo.get(name);
+  if (m && Date.now() - m.t < 600_000) return m.url;
+  let url = null;
+  try { const [r] = await db.rows([`living:${name}`]); if (r && r.status === 'ok' && r.path) url = db.publicUrl(r.path); } catch { return null; }
+  livingMemo.set(name, { t: Date.now(), url });
+  if (livingMemo.size > 500) livingMemo.delete(livingMemo.keys().next().value);
+  return url;
+}
+
 const subjects = (ipH, session) => ['global', `ip:${ipH}`, ...(session ? [`s:${session}`] : [])];
 async function takeQuota(db, ipH, session) {
   const subj = subjects(ipH, session);
@@ -678,7 +693,7 @@ export default async function handler(req, res) {
     if (lookupLimited(ipH)) return send(res, 200, { error: 'rate_limited' });
     const found = await lookup(db, lookupKeys);
     if (found.error) return send(res, 200, { error: found.error });
-    if (found.row) return send(res, 200, { hit: true, url: db.publicUrl(found.row.path), key: found.row.key, model: found.row.model, ms: Date.now() - t0, w: found.row.width, h: found.row.height });
+    if (found.row) { const video = await livingOf(db, found.row); return send(res, 200, { hit: true, url: db.publicUrl(found.row.path), key: found.row.key, model: found.row.model, ms: Date.now() - t0, w: found.row.width, h: found.row.height, ...(video ? { video } : {}) }); }
     if (found.pending) return send(res, 200, { hit: false, pending: true, key: found.pending.key, retryAfter: 3 });
     return send(res, 200, { hit: false, key: keys[0], ...(found.unstable ? { unstable: true } : {}) });
   }
@@ -704,7 +719,7 @@ export default async function handler(req, res) {
   // presets are developed at 4K whatever screen prepared them (the key's size is found either way: lookup fallback)
   if (op === 'prepare') {
     if (!session || !liveConfig().pilots.has(session)) return send(res, 200, { error: 'lookup_only' });
-    const found = await lookup(db, keys);
+    const found = await lookup(db, lookupKeys); // a 4K preset answers a 2K screen too: never develop the view twice
     if (found.row || found.pending) return send(res, 200, { queued: false, have: true, key: keys[0] });
     try {
       await saveFrame(db, keys[0], frame, st, items);

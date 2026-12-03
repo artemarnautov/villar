@@ -96,6 +96,13 @@ export async function mountPhoto({ root, store, stage }) {
   const pic = document.createElement('canvas');
   pic.className = 'vp-photo-img';
   layer.appendChild(pic);
+  // the living photo: a short seamless loop made from this photo (curtains breathe, light drifts), played over it
+  // once it is shown — muted, inline, never on reduced motion or Save-Data
+  const vid = document.createElement('video');
+  vid.className = 'vp-photo-vid';
+  vid.muted = true; vid.defaultMuted = true; vid.loop = true; vid.playsInline = true; vid.preload = 'none';
+  vid.setAttribute('muted', ''); vid.setAttribute('playsinline', ''); vid.setAttribute('aria-hidden', 'true'); vid.disablePictureInPicture = true;
+  layer.appendChild(vid);
   const label = document.createElement('div');
   label.className = 'vp-label glass';
   label.setAttribute('role', 'note');
@@ -131,9 +138,33 @@ export async function mountPhoto({ root, store, stage }) {
   const noRetry = new Set();  // stateKeys whose photo failed the structural check this session
   const engine = () => (stage.mode === '3d' ? stage.engine : null);
 
+  // ---------------------------------------------------------------- living photo
+  let livingTimer = 0;
+  function stopLiving() {
+    clearTimeout(livingTimer); livingTimer = 0;
+    vid.classList.remove('is-on');
+    try { vid.pause(); } catch { /* not started */ }
+  }
+  function startLiving(entry, delay) {
+    stopLiving();
+    if (!entry?.video || matchMedia('(prefers-reduced-motion: reduce)').matches || navigator.connection?.saveData) return;
+    const token = S.token, c = entry.crop || { x: 0, y: 0, w: 1, h: 1 };
+    // the loop has the photo's framing: show the same crop of it as the canvas shows of the photo
+    Object.assign(vid.style, { width: `${100 / c.w}%`, height: `${100 / c.h}%`, left: `${(-100 * c.x) / c.w}%`, top: `${(-100 * c.y) / c.h}%` });
+    livingTimer = setTimeout(() => {
+      if (token !== S.token) return;
+      if (vid.getAttribute('src') !== entry.video) vid.src = entry.video;
+      const on = () => { if (token === S.token && S.phase === 'shown') vid.classList.add('is-on'); };
+      vid.addEventListener('playing', on, { once: true });
+      try { vid.currentTime = 0; } catch { /* metadata not loaded yet */ }
+      vid.play()?.catch?.(() => vid.removeEventListener('playing', on));
+    }, delay);
+  }
+
   // ---------------------------------------------------------------- back to live
   function goLive(reason = 'input') {
     S.token++;
+    stopLiving();
     S.lastInput = now();
     S.attempted = null;
     if (S.phase === 'shown') {
@@ -246,6 +277,7 @@ export async function mountPhoto({ root, store, stage }) {
     label.classList.add('is-on');
     S.phase = 'shown';
     S.shown = { stateKey: rec.stateKey, pose: rec.pose, entry };
+    startLiving(entry, dur + 1200); // the still lands first, then it starts to breathe
     rec.shownAt = now(); rec.fadeMs = dur;
     rec.restToShown = Math.round(rec.shownAt - rec.restAt);
     return true;
@@ -337,7 +369,7 @@ export async function mountPhoto({ root, store, stage }) {
         const img = await loadImage(r.url);
         rec.loadMs = Math.round(now() - t1);
         rec.key = r.key || null; rec.model = rec.model || r.model || null;
-        const entry = { url: r.url, img, crop: cur.fit.crop, key: r.key, model: r.model, items: cap.items };
+        const entry = { url: r.url, img, crop: cur.fit.crop, key: r.key, model: r.model, items: cap.items, video: typeof r.video === 'string' && /^https:\/\//.test(r.video) ? r.video : null };
         const t2 = now();
         let g;
         try { g = await verify(entry, cap.edges); } catch (e) { g = { ok: false, reason: 'tainted' }; }
