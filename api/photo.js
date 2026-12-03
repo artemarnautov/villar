@@ -295,7 +295,7 @@ function webhookUrl(req) {
  * Only models that can return exactly the frame's aspect ratio are tried (another shape would fail the client's
  * structural check, and that photo would be paid for nothing).
  */
-async function develop({ req, auth, db, st, items, frame, frameSize, frameUrl = null, tier, session, ipH, t0, admin, named = null, dry = false, trace = [], limitUsd = null, head = null, noRefs = false }) {
+async function develop({ req, auth, db, st, items, frame, frameSize, frameUrl = null, tier, session, ipH, t0, admin, named = null, dry = false, trace = [], limitUsd = null, head = null, noRefs = false, variant = 0 }) {
   const exp = head ? `x:${sha256(head).slice(0, 16)}${noRefs ? ':n' : ''}` : null;
   const avail = usable(req);
   let models = pickModels(tier, avail, named);
@@ -322,7 +322,9 @@ async function develop({ req, auth, db, st, items, frame, frameSize, frameUrl = 
       auth, prompt: buildPrompt({ time: st.time, style: st.style, refs, inline: model.provider === 'higgsfield', closeUp: /;o:/.test(st.pose), head, at: model.refAt === true }),
       images: [frameImg, ...refs], aspectRatio: model.aspects ? st.aspect : null, imageSize: bestSize(model, st.size),
       width: frameSize.width, height: frameSize.height, timeoutMs: Math.max(5000, Math.min(45_000, deadlineAt - Date.now() - 3000)),
-      deadlineAt: deadlineAt - 4000, idempotencyKey: `${key.slice(0, 32)}-${n}`, webhook: webhookUrl(req), seed: parseInt(key.slice(0, 7), 16),
+      // variant (admin re-shoot of the same view): another seed and a fresh idempotency key — the same key always
+      // replays the same generation
+      deadlineAt: deadlineAt - 4000, idempotencyKey: `${key.slice(0, 32)}-${n}${variant ? `-v${variant}` : ''}`, webhook: webhookUrl(req), seed: (parseInt(key.slice(0, 7), 16) + variant * 7919) % 0x7fffffff,
       maxCost: limitUsd ?? maxUsd(!admin),
     };
   };
@@ -454,7 +456,7 @@ async function runHeroJob(db, job, { req, t0, trace }) {
   const frameSize = jpegSize(frame);
   const items = cleanItems(meta.items, st);
   const head = typeof p.prompt === 'string' && p.prompt.length >= 40 && p.prompt.length <= 4000 ? p.prompt : null; // experiments only
-  const out = await develop({ req, auth: authToken(req), db, st, items, frame, frameSize, frameUrl: db.publicUrl(`frames/${from}.jpg`), tier, session: null, ipH: null, t0, admin: true, named: p.model || null, dry: p.dry === true, trace, limitUsd: jobUsd(p.maxUsd), head, noRefs: p.refs === false });
+  const out = await develop({ req, auth: authToken(req), db, st, items, frame, frameSize, frameUrl: db.publicUrl(`frames/${from}.jpg`), tier, session: null, ipH: null, t0, admin: true, named: p.model || null, dry: p.dry === true, trace, limitUsd: jobUsd(p.maxUsd), head, noRefs: p.refs === false, variant: Number.isInteger(p.variant) && p.variant > 0 && p.variant < 100 ? p.variant : 0 });
   if (out.dry) return { done: true, result: { dry: true, from, estimates: out.estimates }, cost: 0 };
   if (out.pending) return { pending: true, result: { key: out.key, model: out.model, estimate: out.usd ?? null, request_id: out.request_id || null } };
   return { done: true, result: { key: out.key, url: out.url, model: out.model, usd: out.usd ?? null, request_id: out.request_id || null }, cost: out.usd ?? null };
