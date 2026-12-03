@@ -83,6 +83,8 @@ const SETS = [
   { id: 'bark', title: 'fissured grey bark (olive trunk)', src: acg('ambientcg-materials-bark', 'Bark001'), mode: 'color', tile: [0.5, 0.5], flatten: { k: 0.5, cells: 4 }, ao: 0.5, sizes: [1024, 512] },
   { id: 'leaf', title: 'lanceolate leaf atlas (olive / eucalyptus leaves)', src: acg('ambientcg-atlases', 'LeafSet013'), mode: 'detail', atlas: { pick: [3, 4], cellW: 256, cellH: 1024 }, contrast: 0.8, ao: 0, noRough: true, sizes: [512, 256] },
 ];
+// [engine, eng-9] --sizes 2048,1024,512 (with --only): the sizes written for those sets (2K on the high tier)
+if (args.sizes) { const z = String(args.sizes).split(',').map(Number).filter((v) => v >= 256 && v <= 2048); for (const s of SETS) if (!ONLY || ONLY.includes(s.id)) s.sizes = z; }
 
 // ---------------------------------------------------------------- helpers
 const LIN = new Float32Array(256); for (let i = 0; i < 256; i++) { const c = i / 255; LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
@@ -453,10 +455,12 @@ async function buildSet(s) {
   const want = [...s.sizes].sort((a, b) => b - a);
   const top = want[0];
   // the source is 2K (cells for atlases): reduce to the largest size wanted first
+  // [engine, eng-9] a source a few px over 2^n (rough_linen 2048×2052) must not be halved once more (its "1k" was 512×513)
   const longest = (im) => Math.max(im.w, im.h);
-  while (longest(cur.alb) > top) cur = { alb: { ...half(cur.alb), grey: cur.alb.grey }, nor: half(cur.nor), rou: half(cur.rou), alpha: cur.alpha && half(cur.alpha) };
+  const over = (im, size) => longest(im) > size + size / 64;
+  while (over(cur.alb, top)) cur = { alb: { ...half(cur.alb), grey: cur.alb.grey }, nor: half(cur.nor), rou: half(cur.rou), alpha: cur.alpha && half(cur.alpha) };
   for (const size of want) {
-    while (longest(cur.alb) > size) cur = { alb: { ...half(cur.alb), grey: cur.alb.grey }, nor: half(cur.nor), rou: half(cur.rou), alpha: cur.alpha && half(cur.alpha) };
+    while (over(cur.alb, size)) cur = { alb: { ...half(cur.alb), grey: cur.alb.grey }, nor: half(cur.nor), rou: half(cur.rou), alpha: cur.alpha && half(cur.alpha) };
     const tag = size >= 1024 ? `${size / 1024}k` : String(size);
     const rel = (m) => `${s.id}/${m}_${tag}.jpg`;
     const fl = { albedo: rel('albedo'), normal: rel('normal'), ...(s.noRough ? {} : { rough: rel('rough') }) };

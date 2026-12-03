@@ -26,6 +26,8 @@ const SSAO = {
   villarFoot: { value: null },
   villarFootBox: { value: new THREE.Vector4(0, 0, 1, 1) },   // min x, min z, size x, size z (m)
   villarFootK: { value: 0 },
+  // [eng-9] 0…1: the indirect SPECULAR (base, clearcoat, sheen) is occluded by the AO and the furniture footprint too
+  villarSpecOcc: { value: 0 }, // set inside post.render() only (like the AO intensity): bakes / thumbnails unaffected
 };
 /** Furniture footprint map for contact occlusion of the indirect light (null / k 0 = off). */
 export function setContactMap(texture, box, k = 0.75) {
@@ -46,13 +48,30 @@ function patchChunks() {
 	uniform sampler2D villarFoot;
 	uniform vec4 villarFootBox;
 	uniform float villarFootK;
+	uniform float villarSpecOcc;
 #endif`;
   C.aomap_fragment = `#ifdef VILLAR_SSAO
 	{
 		float villarAO = mix( 1.0, texture2D( villarSSAO, gl_FragCoord.xy * villarSSAOInv ).r, villarSSAOIntensity );
 		reflectedLight.indirectDiffuse *= villarAO;
+		// [eng-9] grounding: reflections are occluded like the diffuse light — the floor under a sideboard or a bed
+		// stops mirroring the bright room through its clearcoat, a seat's sheen dims in the crease (AO × footprint)
+		float villarSO = villarAO;
+		#if NUM_LIGHT_PROBE_GRIDS > 0 && defined( VILLAR_CONTACT_FN )
+			if ( villarSpecOcc > 0.0 ) {
+				vec3 villarWP = ( ( vec4( geometryPosition, 1.0 ) - viewMatrix[ 3 ] ) * viewMatrix ).xyz;
+				vec3 villarWN = transformNormalByInverseViewMatrix( geometryNormal, viewMatrix );
+				villarSO *= mix( 1.0, villarContact( villarWP, villarWN, villarFootAt( villarWP ) ), villarSpecOcc );
+			}
+		#endif
 		#if defined( USE_ENVMAP ) && defined( STANDARD )
-			reflectedLight.indirectSpecular *= computeSpecularOcclusion( saturate( dot( geometryNormal, geometryViewDir ) ), villarAO, material.roughness );
+			reflectedLight.indirectSpecular *= computeSpecularOcclusion( saturate( dot( geometryNormal, geometryViewDir ) ), villarSO, material.roughness );
+		#endif
+		#if defined( USE_CLEARCOAT )
+			clearcoatSpecularIndirect *= mix( 1.0, computeSpecularOcclusion( saturate( dot( geometryClearcoatNormal, geometryViewDir ) ), villarSO, material.clearcoatRoughness ), villarSpecOcc );
+		#endif
+		#if defined( USE_SHEEN )
+			sheenSpecularIndirect *= mix( 1.0, villarSO, villarSpecOcc );
 		#endif
 	}
 #endif
@@ -309,6 +328,8 @@ export const QUALITY = {
   low:    { msaa: 2, ao: false, aoScale: 0.5, aoCss: 1.0, aoSamples: 8, bloom: false, maxDpr: 1.5, lampShadows: 0, shadowMap: 1024 },
 };
 
+/** [eng-9] lens defaults (see villarLens in the output pass). */
+export const LENS = { vignette: 0.22, ca: 0.5 };
 export function createPost({ renderer, scene, camera, quality = 'high', aoBox = null }) {
   patchChunks();
   let Q = QUALITY[quality] || QUALITY.high;
@@ -332,6 +353,8 @@ export function createPost({ renderer, scene, camera, quality = 'high', aoBox = 
   const gtao = new GTAOPass(scene, camera, aw, ah);
   gtao.output = GTAOPass.OUTPUT.Off;
   gtao.needsSwap = false;
+  // (eng-9 tried radius 0.4 m / intensity 1.0: darker corners, but a blotchy ghost on the wall around a floor lamp and
+  // along curtain edges in 4K captures — kept 0.25 m / 0.7; grounding comes from the occluded reflections instead)
   gtao.updateGtaoMaterial({ radius: 0.25, distanceExponent: 1.5, thickness: 0.5, scale: 1.0, samples: Q.aoSamples, distanceFallOff: 1.0, screenSpaceRadius: false });
   gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 0.06, normalPhi: 12, radius: 3, radiusExponent: 1, rings: 2, samples: 16 });
   if (aoBox) gtao.setSceneClipBox(aoBox);
@@ -352,6 +375,7 @@ export function createPost({ renderer, scene, camera, quality = 'high', aoBox = 
   gtao.enabled = Q.ao;
   composer.addPass(gtao);
   let aoIntensity = 0.7;
+  let specOcc = 1; // [eng-9]
 
   const renderPass = new RenderPass(scene, camera);
   composer.addPass(renderPass);
@@ -446,13 +470,33 @@ export function createPost({ renderer, scene, camera, quality = 'high', aoBox = 
   // ART §2 grade, display-referred, after tone mapping: gentle S-curve, neutral-warm highlights, slightly cool
   // shadows, fine static grain; whites stay white. x = S-curve, y = split tone, z = grain (0 = off)
   output.uniforms.villarGrade = { value: new THREE.Vector3(0.14, 1, 1) };
+  // [eng-9] lens (24 mm-class rectilinear at f/8, as photographed): x = natural vignetting as a power of cos⁴θ
+  // (0.22 → −0.37 EV in the corners of a 74° × 50° view, −0.1 EV at the long edges' centre), y = lateral chromatic
+  // aberration in backbuffer px at the corners (r² profile: red out, blue in); zw = tan of the half field of view
+  // (from the projection each frame). Applied in linear HDR before tone mapping, after metering (exposure unaffected).
+  output.uniforms.villarLens = { value: new THREE.Vector4(LENS.vignette, LENS.ca, 0.75, 0.47) };
+  output.uniforms.villarTexel = { value: new THREE.Vector2(1 / Math.max(1, size.x), 1 / Math.max(1, size.y)) };
   {
     const m = output.material;
     const a = 'gl_FragColor = texture2D( tDiffuse, vUv );';
     if (m.fragmentShader.includes(a)) {
       m.fragmentShader = m.fragmentShader
-        .replace('uniform sampler2D tDiffuse;', 'uniform sampler2D tDiffuse;\n\t\tuniform vec3 villarGain;\n\t\tuniform sampler2D villarLocal;\n\t\tuniform float villarLiftRef;\n\t\tuniform float villarLiftMax;\n\t\tuniform float villarShoulder;\n\t\tuniform vec3 villarGrade;')
+        .replace('uniform sampler2D tDiffuse;', 'uniform sampler2D tDiffuse;\n\t\tuniform vec3 villarGain;\n\t\tuniform sampler2D villarLocal;\n\t\tuniform float villarLiftRef;\n\t\tuniform float villarLiftMax;\n\t\tuniform float villarShoulder;\n\t\tuniform vec3 villarGrade;\n\t\tuniform vec4 villarLens;\n\t\tuniform vec2 villarTexel;')
         .replace(a, `${a}
+			{
+				vec2 nd = vUv * 2.0 - 1.0; // −1…1 across the frame
+				if ( villarLens.y > 0.0 ) {
+					// lateral CA: red a touch outward, blue inward, zero on the axis, ≤ villarLens.y px in the corners
+					vec2 d = nd * dot( nd, nd ) * 0.5 * villarLens.y * villarTexel;
+					gl_FragColor.r = texture2D( tDiffuse, vUv + d ).r;
+					gl_FragColor.b = texture2D( tDiffuse, vUv - d ).b;
+				}
+				if ( villarLens.x > 0.0 ) {
+					vec2 t = nd * villarLens.zw;
+					float c2 = 1.0 / ( 1.0 + dot( t, t ) ); // cos²θ off the optical axis
+					gl_FragColor.rgb *= pow( c2 * c2, villarLens.x );
+				}
+			}
 			gl_FragColor.rgb *= villarGain;
 			if ( villarLiftMax > 0.0 ) {
 				float l = texture2D( villarLocal, vUv ).r;
@@ -525,6 +569,8 @@ export function createPost({ renderer, scene, camera, quality = 'high', aoBox = 
     /** ART §2 grade: { curve, split, grain } (0 = off each). */
     setGrade({ curve = 0.14, split = 1, grain = 1 } = {}) { output.uniforms.villarGrade.value.set(curve, split, grain); },
     setAO(v) { aoIntensity = v; },
+    /** [eng-9] 0…1 occlusion of the indirect specular / clearcoat / sheen (1 = on). */
+    setSpecOcc(v) { specOcc = v; },
     setNoAO(list) { noAO = list; },
     /** Shadow dodge: `ref` = ln(pre-exposure luminance shown at ~9 %), `max` = EV cap (0 = off). */
     setShoulder(k) { output.uniforms.villarShoulder.value = k; },
@@ -542,7 +588,10 @@ export function createPost({ renderer, scene, camera, quality = 'high', aoBox = 
     },
     /** 0…1 visibility of the selection halo (fades out after a focus flight). */
     setSelectionStrength(k) { outline.edgeStrength = HALO_STRENGTH * k; outline.edgeGlow = HALO_GLOW * k; outline.enabled = outline.selectedObjects.length > 0 && k > 0.01; },
-    setSize(w, h) { composer.setSize(w, h); gtao.setSize(); stageBlur.setSize(w, h); syncSSAO(); },  // (composer sizes the refine hold too)
+    setSize(w, h) { composer.setSize(w, h); gtao.setSize(); stageBlur.setSize(w, h); output.uniforms.villarTexel.value.set(1 / Math.max(1, w), 1 / Math.max(1, h)); syncSSAO(); },
+    /** [eng-9] lens: { vignette (power of cos⁴θ, 0 = off), ca (px at the corners, 0 = off) }; returns the current values. */
+    setLens({ vignette = LENS.vignette, ca = LENS.ca } = {}) { const L = output.uniforms.villarLens.value; L.x = vignette; L.y = ca; return { vignette: L.x, ca: L.y }; },
+    get lens() { const L = output.uniforms.villarLens.value; return { vignette: L.x, ca: L.y, tan: [L.z, L.w] }; },  // (composer sizes the refine hold too)
     /**
      * `ref` (idle refinement): { capture } keeps this raster frame; { texture, k } while holding mixes the
      * path-traced estimate over the held frame without re-rendering the scene (and without re-metering).
@@ -557,9 +606,12 @@ export function createPost({ renderer, scene, camera, quality = 'high', aoBox = 
       const saved = skip ? [gtao.enabled, renderPass.enabled, meter.enabled, local.enabled] : null;
       if (skip) { gtao.enabled = false; renderPass.enabled = false; meter.enabled = false; local.enabled = false; }
       syncSSAO();
+      { const e = camera.projectionMatrix.elements, L = output.uniforms.villarLens.value; L.z = 1 / Math.max(1e-3, e[0]); L.w = 1 / Math.max(1e-3, e[5]); }
       SSAO.villarSSAOIntensity.value = gtao.enabled ? aoIntensity : 0;
+      SSAO.villarSpecOcc.value = specOcc;
       try { composer.render(dt); } finally {
         SSAO.villarSSAOIntensity.value = 0;
+        SSAO.villarSpecOcc.value = 0;
         if (saved) [gtao.enabled, renderPass.enabled, meter.enabled, local.enabled] = saved;
       }
     },

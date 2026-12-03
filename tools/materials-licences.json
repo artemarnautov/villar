@@ -46,6 +46,11 @@
     "albedo": "walnut/albedo_1k.jpg",
     "normal": "walnut/normal_1k.jpg",
     "rough": "walnut/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "walnut/albedo_2k.jpg",
+    "normal": "walnut/normal_2k.jpg",
+    "rough": "walnut/rough_2k.jpg"
    }
   }
  },
@@ -96,6 +101,11 @@
     "albedo": "oak/albedo_1k.jpg",
     "normal": "oak/normal_1k.jpg",
     "rough": "oak/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "oak/albedo_2k.jpg",
+    "normal": "oak/normal_2k.jpg",
+    "rough": "oak/rough_2k.jpg"
    }
   }
  },
@@ -146,6 +156,11 @@
     "albedo": "oak-white/albedo_1k.jpg",
     "normal": "oak-white/normal_1k.jpg",
     "rough": "oak-white/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "oak-white/albedo_2k.jpg",
+    "normal": "oak-white/normal_2k.jpg",
+    "rough": "oak-white/rough_2k.jpg"
    }
   }
  },
@@ -196,6 +211,11 @@
     "albedo": "teak/albedo_1k.jpg",
     "normal": "teak/normal_1k.jpg",
     "rough": "teak/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "teak/albedo_2k.jpg",
+    "normal": "teak/normal_2k.jpg",
+    "rough": "teak/rough_2k.jpg"
    }
   }
  },
@@ -301,6 +321,11 @@
     "albedo": "linen/albedo_1k.jpg",
     "normal": "linen/normal_1k.jpg",
     "rough": "linen/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "linen/albedo_2k.jpg",
+    "normal": "linen/normal_2k.jpg",
+    "rough": "linen/rough_2k.jpg"
    }
   }
  },
@@ -351,6 +376,11 @@
     "albedo": "boucle/albedo_1k.jpg",
     "normal": "boucle/normal_1k.jpg",
     "rough": "boucle/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "boucle/albedo_2k.jpg",
+    "normal": "boucle/normal_2k.jpg",
+    "rough": "boucle/rough_2k.jpg"
    }
   }
  },
@@ -401,6 +431,11 @@
     "albedo": "velvet/albedo_1k.jpg",
     "normal": "velvet/normal_1k.jpg",
     "rough": "velvet/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "velvet/albedo_2k.jpg",
+    "normal": "velvet/normal_2k.jpg",
+    "rough": "velvet/rough_2k.jpg"
    }
   }
  },
@@ -495,6 +530,11 @@
     "albedo": "leather/albedo_1k.jpg",
     "normal": "leather/normal_1k.jpg",
     "rough": "leather/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "leather/albedo_2k.jpg",
+    "normal": "leather/normal_2k.jpg",
+    "rough": "leather/rough_2k.jpg"
    }
   }
  },
@@ -545,6 +585,11 @@
     "albedo": "rug-pile/albedo_1k.jpg",
     "normal": "rug-pile/normal_1k.jpg",
     "rough": "rug-pile/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "rug-pile/albedo_2k.jpg",
+    "normal": "rug-pile/normal_2k.jpg",
+    "rough": "rug-pile/rough_2k.jpg"
    }
   }
  },
@@ -589,6 +634,11 @@
     "albedo": "rug-flat/albedo_1k.jpg",
     "normal": "rug-flat/normal_1k.jpg",
     "rough": "rug-flat/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "rug-flat/albedo_2k.jpg",
+    "normal": "rug-flat/normal_2k.jpg",
+    "rough": "rug-flat/rough_2k.jpg"
    }
   }
  },
@@ -639,6 +689,11 @@
     "albedo": "jute/albedo_1k.jpg",
     "normal": "jute/normal_1k.jpg",
     "rough": "jute/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "jute/albedo_2k.jpg",
+    "normal": "jute/normal_2k.jpg",
+    "rough": "jute/rough_2k.jpg"
    }
   }
  },
@@ -689,6 +744,11 @@
     "albedo": "travertine/albedo_1k.jpg",
     "normal": "travertine/normal_1k.jpg",
     "rough": "travertine/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "travertine/albedo_2k.jpg",
+    "normal": "travertine/normal_2k.jpg",
+    "rough": "travertine/rough_2k.jpg"
    }
   }
  },
@@ -733,6 +793,11 @@
     "albedo": "marble/albedo_1k.jpg",
     "normal": "marble/normal_1k.jpg",
     "rough": "marble/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "marble/albedo_2k.jpg",
+    "normal": "marble/normal_2k.jpg",
+    "rough": "marble/rough_2k.jpg"
    }
   }
  },
@@ -985,6 +1050,11 @@
     "albedo": "walnut-2/albedo_1k.jpg",
     "normal": "walnut-2/normal_1k.jpg",
     "rough": "walnut-2/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "walnut-2/albedo_2k.jpg",
+    "normal": "walnut-2/normal_2k.jpg",
+    "rough": "walnut-2/rough_2k.jpg"
    }
   }
  },
@@ -1035,6 +1105,11 @@
     "albedo": "limewash/albedo_1k.jpg",
     "normal": "limewash/normal_1k.jpg",
     "rough": "limewash/rough_1k.jpg"
+   },
+   "2048": {
+    "albedo": "limewash/albedo_2k.jpg",
+    "normal": "limewash/normal_2k.jpg",
+    "rough": "limewash/rough_2k.jpg"
    }
   }
  }

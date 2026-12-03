@@ -27,6 +27,7 @@ import { createFader } from './fade.js';
 import { createThumbnailer } from './thumbs.js';
 import { buildProxy, createFallbackMaterials } from './proxies.js';
 import { installLook, applyLook, previewMask, albedoAt, normaliseLook } from './twin-look.js';
+import { createRestSS } from './restss.js';
 
 const VIEWS = ['eye', 'living', 'bed', 'dining', 'window', 'top'];
 const TONE = { neutral: THREE.NeutralToneMapping, agx: THREE.AgXToneMapping, 'agx-punchy': THREE.CustomToneMapping, aces: THREE.ACESFilmicToneMapping };
@@ -122,12 +123,15 @@ export async function createVillar({
   skyDrift = false,
   // Focus v2 §2 (spotlight stage + turntable); off = the item stays put and a drag orbits the camera as before
   inspect = true,
+  // rest-frame supersampling (eng-9): 'auto' = high tier (medium: ?restss=on); true / false. URL ?restss=on|off overrides
+  restSS = 'auto',
 } = {}) {
   if (!container) throw new Error('createVillar: container is required');
   patchProbeChunks(); // before any program compiles (incl. the non-finite pixel guard)
   // staged features: option, overridable per URL (?timelapse=on|off&grade=…&opening=…&plate=…) for the harness
   const urlFlag = (name, def) => { const v = typeof location !== 'undefined' ? new URLSearchParams(location.search).get(name) : null; return v === 'on' || v === '1' ? true : v === 'off' || v === '0' ? false : def; };
-  const FEATURE = { timelapse: urlFlag('timelapse', !!timelapse), grade: urlFlag('grade', !!grade), inspect: urlFlag('inspect', !!inspect), drift: urlFlag('drift', !!skyDrift) };
+  const FEATURE = { timelapse: urlFlag('timelapse', !!timelapse), grade: urlFlag('grade', !!grade), inspect: urlFlag('inspect', !!inspect), drift: urlFlag('drift', !!skyDrift), restSS: urlFlag('restss', restSS === 'auto' ? null : !!restSS),
+    scanUp: urlFlag('scanup', null) }; // [eng-9] 2K photoscan upgrades on the high tier (?scanup=0: stay at 1K)
   layout = layout || store?.state?.layout;
   stylepack = store?.style?.() || stylepack || store?.state?.stylepack;
   // the active pack's architecture (walls, door finish …): palette block, pack block on top
@@ -194,6 +198,7 @@ export async function createVillar({
     if (disposed) return;
     console.warn(`[villar] WebGL context lost during ${phase}`);
     contextLost = true;
+    try { ss.phase = 'idle'; ss.raised = false; } catch { /* not built yet */ }
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     try { if (REFINE.phase !== 'off') cancelRefine(true); } catch { /* not built yet */ }
     try { photo?.onContextLost(); thumbs?.onContextLost(); probes?.cancel(); } catch { /* not built yet */ }
@@ -426,6 +431,90 @@ export async function createVillar({
   }
   decorate(arch.group); decorate(furnisher.root);
   refreshNoAO();
+  // ---------------------------------------------------------------- rest-frame supersampling (eng-9)
+  // At rest: the drawing buffer grows to the device's resolution (high: ≤ 3840 px wide, medium: ≤ 2560 px and
+  // DPR ≤ 2, low: unchanged) and N jittered renders of the whole pipeline are averaged (high 4, medium 3, low 2),
+  // crossfaded in over 220 ms. The first sign of motion (isBusy) drops back to the adaptive resolution before
+  // that frame renders. Sub-frames are one per animation frame: input is handled between them.
+  const ss = { phase: 'idle', i: 0, N: 4, t0: 0, raised: false, base: 1, rest: 1, fade: false, dirty: false, kicked: false, frames: 0, starts: 0, cpu: 0 };
+  const ssr = createRestSS({ renderer, post, camera });
+  const SS_DELAY = 250, SS_FADE = 220;
+  let ssQuiet = false;
+  // default on the high tier only (the one shown in frames); medium (tablets) via ?restss=on until a tablet frame
+  const ssEnabled = () => (FEATURE.restSS ?? (Q === 'high'));
+  function ssTargetDpr() {
+    const { w } = cssSize(), dev = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    if (Q === 'high') return Math.max(dpr, Math.min(dev, 3840 / Math.max(1, w)));
+    if (Q === 'medium') return Math.max(dpr, Math.min(dev, 2, 2560 / Math.max(1, w)));
+    return dpr;
+  }
+  /** Drawing buffer at `x` × CSS size (same CSS size: the camera, insets and aspect stay). */
+  function applyDpr(x) {
+    dpr = x;
+    const { w, h } = cssSize();
+    lastSize = `${w}x${h}@${dpr}`;
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(w, h, false);
+    const db = renderer.getDrawingBufferSize(new THREE.Vector2());
+    post.setSize(db.x, db.y);
+  }
+  function ssStart(now) {
+    ss.N = Q === 'high' ? 4 : Q === 'medium' ? 3 : 2;
+    ss.base = dpr; ss.rest = ssTargetDpr();
+    ss.i = 0; ss.t0 = now; ss.dirty = false; ss.starts++;
+    if (ss.rest > dpr + 0.01) {
+      gpuTimed('ss-prev', () => ssr.capturePrev());   // what is on screen now, for the crossfade
+      applyDpr(ss.rest);
+      ss.raised = true; ss.fade = true;
+    } else { ssr.dropPrev(); ss.fade = false; }
+    ss.phase = 'acc';
+  }
+  /** Back to the adaptive resolution (before the first moving frame renders). */
+  function ssDrop() {
+    if (ss.phase === 'idle') return;
+    ss.phase = 'idle'; ss.kicked = false;
+    ssr.dropPrev();
+    if (ss.raised) { ss.raised = false; if (Math.abs(dpr - ss.rest) < 1e-6) applyDpr(ss.base); }
+  }
+  function ssFrame(now) {
+    if (ss.phase === 'done' && !ss.dirty) { ssr.present(1); return; } // a leftover frame request: the finished mean again
+    if (ss.dirty) { ss.dirty = false; ss.i = 0; } // the scene changed under the still: a new mean (same resolution)
+    ss.phase = 'acc';
+    const t = performance.now();
+    gpuTimed('ss', () => ssr.subframe(ss.i, ss.N));
+    ss.i++;
+    const k = ss.fade ? (now - ss.t0) / SS_FADE : 1;
+    ssr.present(k);
+    if (!post.holding) readMeter();
+    ss.cpu = performance.now() - t; ss.frames++;
+    lastRenderAt = now; clock.frames++;
+    if (ss.i < ss.N || k < 1) ssKick();
+    else { ss.phase = 'done'; ss.fade = false; ssr.dropPrev(); }
+  }
+
+  // ---------------------------------------------------------------- GPU timing (EXT_disjoint_timer_query_webgl2)
+  // Real-GPU cost per frame kind, readable in production: villar.debug.gpu → { frame, ss, ss-prev: { n, avg, max } } ms
+  const tq = (() => { try { return renderer.getContext().getExtension('EXT_disjoint_timer_query_webgl2'); } catch { return null; } })();
+  const gpuQ = [], gpuStats = {};
+  function gpuTimed(tag, fn) {
+    if (!tq || gpuQ.length > 12) return fn();
+    const g = renderer.getContext(), q = g.createQuery();
+    g.beginQuery(tq.TIME_ELAPSED_EXT, q);
+    try { return fn(); } finally { g.endQuery(tq.TIME_ELAPSED_EXT); gpuQ.push({ q, tag }); }
+  }
+  function gpuPoll() {
+    if (!tq) return;
+    const g = renderer.getContext();
+    while (gpuQ.length) {
+      const { q, tag } = gpuQ[0];
+      if (!g.getQueryParameter(q, g.QUERY_RESULT_AVAILABLE)) break;
+      if (!g.getParameter(tq.GPU_DISJOINT_EXT)) {
+        const ms = g.getQueryParameter(q, g.QUERY_RESULT) / 1e6, s = gpuStats[tag] || (gpuStats[tag] = { n: 0, avg: 0, max: 0, last: 0 });
+        s.n++; s.avg += (ms - s.avg) / Math.min(s.n, 30); s.max = Math.max(s.max, ms); s.last = ms;
+      }
+      g.deleteQuery(q); gpuQ.shift();
+    }
+  }
   const fader = createFader({ renderer, scene, camera, target: () => post.rt, decorate: decorateMaterial, onShadow: () => { renderer.shadowMap.needsUpdate = true; invalidate(2); } });
   const thumbs = createThumbnailer({ renderer, materials, buildItem, releaseItem: mods.releaseItem, quality: Q, software: /swiftshader|llvmpipe|software/i.test(String(gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? 0x1F01))), shouldWait: () => controls.moving || fader.active || controls.isDragging() || budget.dragging, prepare: (g) => ensureScans([g]) });
 
@@ -458,7 +547,10 @@ export async function createVillar({
   // steps, so a step's invalidate(1) (lapse, dissolve, exposure ease, turntable coast…) used to be consumed by
   // the very frame that asked — the loop stopped after one frame whenever nothing else kept it alive. Seen as a
   // time-lapse frozen at k = 0 for 90 s on the phone, and as busy stuck on ["fade", "exposure(…)"] (eng-7).
-  const invalidate = (n = 2) => { framesToRender = Math.max(framesToRender, inFrame ? n + 1 : n); wake(); };
+  const invalidate = (n = 2) => { if (ss.phase !== 'idle' && ss.trace) ss.trace.push((new Error().stack || '').split('\n').slice(2, 5).map((l) => l.trim().replace(/https?:\/\/[^/]+/, '').replace(/^at /, '')).join(' < ')); ss.dirty = true; framesToRender = Math.max(framesToRender, inFrame ? n + 1 : n); wake(); };
+  /** A frame for the rest-frame supersampler itself (the scene did not change: the mean keeps accumulating). */
+  // (called from render(), after this frame's decrement: one more frame is exactly one)
+  const ssKick = () => { framesToRender = Math.max(framesToRender, 1); wake(); };
   let hoverX = 0, hoverY = 0, onHoverMove = null; // set once the refinement controller exists
   canvas.addEventListener('pointermove', (e) => {
     // pointer movement is input: a refining still fades back to raster (hover highlight / price)
@@ -2465,6 +2557,7 @@ export async function createVillar({
   // ---------------------------------------------------------------- sizing + adaptive DPR
   let lastSize = '';
   function resize(force = false) {
+    if (ss.phase !== 'idle') { ssDrop(); force = true; }
     const { w, h } = cssSize();
     const key = `${w}x${h}@${dpr}`;
     if (!force && key === lastSize) return;
@@ -2508,6 +2601,9 @@ export async function createVillar({
   // ---------------------------------------------------------------- frame
   function render(now) {
     phase = 'render';
+    gpuPoll();
+    if (ssQuiet && ss.phase === 'idle' && !rest.busy && performance.now() - rest.since >= SS_DELAY) ssStart(now);
+    if (ss.phase !== 'idle') { ssFrame(now); return; }
     // spot meter in focus mode only, at rest (a few times a second; bakes don't matter)
     if (ae.spot && !cutaway && !controls.moving && now - ae.last > 250) {
       const r = spotRect();
@@ -2517,7 +2613,7 @@ export async function createVillar({
     // drop it at once — the watcher starts a fresh one on the new scene (R4-09)
     if ((REFINE.phase === 'run' || REFINE.phase === 'done') && REFINE.version !== refineVersion()) cancelRefine(true);
     const ref = REFINE.phase === 'off' ? null : stepRefine(now, lastRenderAt ? now - lastRenderAt : 0);
-    post.render(0.016, ref);
+    gpuTimed('frame', () => post.render(0.016, ref));
     if (!post.holding) readMeter();
     const dt = (now - lastRenderAt) / 1000;
     if (lastRenderAt && dt < 0.25 && !probes.baking && !ref) adapt(dt);
@@ -2589,6 +2685,8 @@ export async function createVillar({
         probes.cancel(); giState.inflightLocal = false;
       }
     }
+    ssQuiet = ssEnabled() && ready && !contextLost && !photo.active && !REFINE.on && !isBusy();
+    if (!ssQuiet && ss.phase !== 'idle') ssDrop();
     if (photo.active) {
       // path tracing: one sample (tile set) per frame until converged
       if (!photo.done || photoNeedsRender) { photo.render(); photoNeedsRender = false; }
@@ -2894,15 +2992,17 @@ export async function createVillar({
     dispose,
     // debug / lab helpers (not part of the product contract)
     debug: {
-      renderer, scene, camera, lighting, post, arch, furnisher, plate, skyline, turnBlob, loadTimes, busyReasons, twin: twinLab, get loop() { return { raf, inFrame, framesToRender, keepAlive, contextLost, restoring, last: Math.round(last) }; }, get lapse() { return lapse ? { k: +lapse.k.toFixed(2), switched: lapse.switched, to: lapse.to } : null; }, get time() { return currentTime; }, controls, materials, probes, fader, thumbs,
+      renderer, scene, camera, lighting, post, arch, furnisher, plate, skyline, turnBlob, loadTimes, busyReasons, twin: twinLab,
+      get restSS() { return { enabled: ssEnabled(), phase: ss.phase, i: ss.i, N: ss.N, dpr, base: ss.base, rest: ss.rest, raised: ss.raised, frames: ss.frames, starts: ss.starts, cpuMs: +ss.cpu.toFixed(1), mb: +(ssr.bytes / 1048576).toFixed(1), db: renderer.getDrawingBufferSize(new THREE.Vector2()).toArray() }; },
+      get gpu() { return tq ? JSON.parse(JSON.stringify(gpuStats)) : null; }, get loop() { return { raf, inFrame, framesToRender, keepAlive, contextLost, restoring, last: Math.round(last) }; }, get lapse() { return lapse ? { k: +lapse.k.toFixed(2), switched: lapse.switched, to: lapse.to } : null; }, get time() { return currentTime; }, controls, materials, probes, fader, thumbs,
       relight: () => bakeFresh(), rebakeAll, refreshEnvironment, applyPackArchitecture,
-      get fps() { return perf.fps; }, get bakeMs() { return perf.bakeMs; }, get dpr() { return dpr; }, get quality() { return Q; },
+      get fps() { return perf.fps; }, get bakeMs() { return perf.bakeMs; }, get dpr() { return dpr; }, /** QA: rest-frame supersampling on / off / null = tier default */ traceSS(on = true) { ss.trace = on ? [] : null; return ss.trace; }, get ssTrace() { return ss.trace; }, setRestSS(v) { FEATURE.restSS = v === null ? null : !!v; if (!ssEnabled()) { ssDrop(); invalidate(2); } }, /** QA: force the adaptive resolution (what a slow GPU settles to) */ setDpr(x) { if (ss.phase !== 'idle') ssDrop(); dpr = Math.max(0.5, Math.min(3, +x || 1)); resize(true); }, get quality() { return Q; },
       get worstFrame() { return perf.worst; }, resetWorst() { perf.worst = 0; },
       get gi() { return { ...giState, dirty: giState.dirty.size, mode: probes.mode, hasBaked: probes.hasBaked, baking: probes.baking }; },
       get running() { return !!raf; },
       /** QA: visibility score of a slot from a camera position ([x, y, z]) — what focus() minimises. */
       focusProbe(slotId, pos) { const b = furnisher.boxOf(slotId); return b ? occlusionFor(slotId, b)(new THREE.Vector3(...pos)) : null; },
-      get scans() { const l = materials.scanSets ? materials.scanSets() : []; return { sets: l.length, resident: l.filter((e) => !e.evicted).length, mb: +(l.reduce((a, e) => a + e.bytes, 0) / 1048576).toFixed(1), list: l }; },
+      get scans() { const l = materials.scanSets ? materials.scanSets() : []; return { sets: l.length, resident: l.filter((e) => !e.evicted).length, mb: +(l.reduce((a, e) => a + e.bytes, 0) / 1048576).toFixed(1), list: l, upgrades: materials.scanUpgradeStats?.() || null }; },
       /** QA: `sweepScans(true)` = as if every set had last been used SCAN_GRACE ago (unused ones go now). */
       sweepScans: (expire = false) => { if (expire) { for (const e of materials.scanSets?.() || []) scanSeen.set(e.id, performance.now() - SCAN_GRACE - 1); } sweepScans(); },
       get budget() { return { dragging: budget.dragging, pending: budget.pending.size, inflight: budget.inflight.size, runs: budget.runs, ladderItems: budget.ladderItems ?? null, warm: warmStats, build: mods.prebuildStats?.() ?? null }; },
@@ -2919,6 +3019,12 @@ export async function createVillar({
       setAdaptive(v) { adaptive = !!v; },
       setAutoExposure(v) { ae.enabled = !!v; ae.target = 0; applyExposure(); invalidate(); },
       setAO(v) { post.setAO(v); invalidate(); },
+      /** [eng-9] QA: lens { vignette, ca } (see post.js LENS); GTAO { radius, thickness, distanceExponent } */
+      setLens(o) { const r = post.setLens(o); invalidate(); return r; },
+      setGTAO(o) { post.gtao.updateGtaoMaterial(o); invalidate(); },
+      setSpecOcc(v) { post.setSpecOcc(v); invalidate(); },
+      setSheerGlow(v) { materials.setSheerGlow?.(v); invalidate(); },
+      setScanUp(v) { FEATURE.scanUp = v === null ? null : !!v; if (FEATURE.scanUp === false) scanUpgrade(false); },
       get meter() { return { log: ae.lastLog, ev: ae.ev, target: ae.target, clip: ae.clip ?? null }; },
       setPose(pos, target) {
         const st = controls.state;
@@ -2955,7 +3061,7 @@ export async function createVillar({
     arch.dispose();
     probes.dispose();
     skyline.dispose();
-    plate.dispose(); clearInterval(driftTimer);
+    plate.dispose(); clearInterval(driftTimer); ssr.dispose();
     try { twins?.dispose?.(); } catch { /* ignore */ }
     lighting.dispose();
     post.dispose();
@@ -3004,13 +3110,19 @@ export async function createVillar({
   }
   const rest = { busy: true, since: 0, emitted: false };
   const REST_DELAY = 400;
+  let scanUpOn = false;
+  const scanUpgrade = (on) => { if (on === scanUpOn || !materials.setScanUpgrade) return; scanUpOn = on; materials.setScanUpgrade(on, () => invalidate(2)); };
   const restTimer = setInterval(() => {
     if (disposed) return;
     // hidden page: no frames at all — time-based animations (exposure, white balance, dissolves) still finish on
     // the clock, so `busy` / `rest` reflect the scene, not the tab state (the next visible frame shows the result)
     if (typeof document !== 'undefined' && document.hidden && ready && !contextLost) { fader.step(performance.now()); stepExposure(0); }
     const b = isBusy(), now = performance.now();
-    if (b) { if (!rest.busy) events.emit('busy', { busy: true }); rest.busy = true; rest.emitted = false; rest.since = now; return; }
+    if (b) { ss.kicked = false; scanUpgrade(false); if (!rest.busy) events.emit('busy', { busy: true }); rest.busy = true; rest.emitted = false; rest.since = now; return; }
+    // [eng-9] 2K photoscan upgrades (high tier) start only while the view is still, after ready
+    if (ready && !contextLost && Q === 'high' && FEATURE.scanUp !== false && now - rest.since >= SS_DELAY) scanUpgrade(true);
+    // a still frame: the supersampled rest frame starts SS_DELAY after the last motion (frames have stopped by then)
+    if (!rest.busy && ss.phase === 'idle' && !ss.kicked && ssEnabled() && ready && !contextLost && !photo.active && !REFINE.on && now - rest.since >= SS_DELAY) { ss.kicked = true; ssKick(); }
     if (rest.busy) { rest.busy = false; rest.since = now; events.emit('busy', { busy: false }); }
     if (!rest.emitted && now - rest.since >= REST_DELAY) {
       rest.emitted = true;
@@ -3195,7 +3307,7 @@ export async function createVillar({
    * the best quality of this device), with the quantized pose and the placed items ranked by pixel area.
    * Waits (≤ 3 s) for a stable frame. The visible canvas never shows the capture-size frame.
    */
-  function capture({ width = 1536, height = null, quality = 0.92, wait = true, timeout = 4000, depth = false } = {}) {
+  function capture({ width = 1536, height = null, quality = 0.92, wait = true, timeout = 4000, depth = false, ss = 4 } = {}) {
     if (contextLost || restoring || disposed) return Promise.reject(new Error('WebGL context unavailable'));
     // one capture at a time, each with ITS OWN size: a second caller queues behind the one in flight (it used to
     // be handed the first caller's promise — and so the first caller's width)
@@ -3210,17 +3322,22 @@ export async function createVillar({
       const H = Math.max(64, Math.min(4096, Math.round(height || (W * ch) / cw)));
       const pose = quantizePose();
       // the capture frame: same pose, same horizontal lens, same lens shift; HUD-free
-      const keep = { sel: post.outline.selectedObjects, marker: marker.mesh.visible, pr: renderer.getPixelRatio() };
+      const keep = { sel: post.outline.selectedObjects, marker: marker.mesh.visible, pr: renderer.getPixelRatio(), lens: post.lens };
       post.setSelection([]); marker.mesh.visible = false;
+      post.setLens({ vignette: 0, ca: 0 }); // [eng-9] the lens look is for the screen only: captures (the AI re-shoot's input) stay clean
       let blob = null, items = [], depthOut = null, px = null;
       const db = renderer.getDrawingBufferSize(new THREE.Vector2());
       try {
         // everything happens in render targets at the capture size: the visible canvas is never resized,
         // cleared or drawn, so it keeps showing the last frame (no black flash)
         post.setSize(W, H); controls.resize(W, H);
-        const out = post.renderOffscreen(0.016);
+        // [eng-9] supersampled (n jittered renders, like the rest frame): no sparkle / stair-steps / AO grain in the
+        // frame the photo re-shoot starts from; ss: 1 = the single raster frame as before
+        const n = Math.max(1, Math.min(4, Math.round(ss) || 1));
+        const out = n > 1 ? ssr.still(W, H, n) : post.renderOffscreen(0.016);
         px = new Uint16Array(W * H * 4);
         renderer.readRenderTargetPixels(out, 0, 0, W, H, px);
+        if (n > 1) ssr.releaseStill();
         items = itemPass(W, H);
         if (depth) depthOut = depthPass(W, H);
       } finally {
@@ -3228,6 +3345,7 @@ export async function createVillar({
         const { w: cw2, h: ch2 } = cssSize(); controls.resize(cw2, ch2); controls.setInsets(insets);
         post.setSelection(keep.sel); if (keep.sel.length) post.setSelectionStrength(haloK);
         marker.mesh.visible = keep.marker;
+        post.setLens({ vignette: keep.lens.vignette, ca: keep.lens.ca });
         invalidate(2);
       }
       // encoding runs after the live view is restored (the frame loop may draw meanwhile)

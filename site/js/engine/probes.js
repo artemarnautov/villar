@@ -95,6 +95,7 @@ vec2 villarFootAt( vec3 p ) {
 // contact occlusion of the indirect light: the floor around and under furniture, and the low, side- or
 // down-facing faces next to it (bed base, sofa plinth, wall behind a sideboard); faces higher up or facing
 // up stay open (a seat, a table top). The probe grid alone leaves these zones ~1 EV too bright (R4 A/B)
+#define VILLAR_CONTACT_FN
 float villarContact( vec3 p, vec3 n, vec2 f ) {
 	float h = max( 0.2, f.y );
 	float floorK = 1.0 - smoothstep( 0.02, 0.12, p.y );

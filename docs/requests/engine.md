@@ -565,3 +565,52 @@ D −11.8 % against the catalogue, which `exact` (±6 % max) rejects.
 redirected in production): load from Storage or a local file, yaw / fit / up, twin ↔ procedural in place (same
 camera and turn angle), procedural copy beside it, live look editing with a colour picker and mask preview; it
 writes the manifest entry (copy button) and keeps the state in the URL. `villar.debug.twin` is the API behind it.
+
+## Engine status: eng-9 (28 Nov) — sharper rest frame, 2K photoscans, captures, realism
+
+All frames are from SwiftShader (lab, `?quality=high`). The real-GPU cost is readable in production:
+`villar.debug.gpu` gives `{ frame, ss, ss-prev }` in ms from `EXT_disjoint_timer_query_webgl2`.
+
+**1. Rest-frame supersampling (`restss.js`, high tier).** About 250 ms after the last motion, the drawing buffer
+grows to the device resolution (≤ 3840 px wide). Four sub-pixel-jittered renders of the whole pipeline are
+averaged, one per animation frame, and crossfaded in over 220 ms. The first sign of motion drops back to the
+adaptive DPR before that frame renders. Medium tier: `?restss=on`, not on by default (no tablet frame yet).
+- SwiftShader cost: normal frame ≈ 4.7–5.2 s; SS sub-frame ≈ 4.5–4.9 s at the same size; ss-prev 1.5 s.
+- Real GPU, estimate: each sub-frame costs one frame × (rest pixels / adaptive pixels), so up to 4× at 4K from
+  DPR 1. It runs only at rest, one sub-frame per rAF, so input is never blocked for longer than one frame.
+
+**2. Photoscans: 2K upgrade on high (`textures.js`).**
+- Loading: every set still loads at 1K first, as before; the floor keeps its eager 2K. After ready, while the view
+  is still, the 2K albedo and normal of the sets in use follow one set at a time. Each set moves to a new GL texture
+  in a queue slice; roughness stays 1K. Any failure keeps 1K.
+- Sets: walnut, walnut-2, oak, oak-white, teak, leather, travertine, marble (map only), limewash, linen, bouclé,
+  velvet, rug-pile, rug-flat, jute.
+- Default room: 20 MB download. GPU scan memory 244 → 548 MB.
+- Map-only sets (plaster, marble) no longer download or upload their unused normal and roughness maps.
+- Late swap: a set that misses the 90 s guard is now swapped in when it arrives. Before, it kept procedural maps
+  for the session. In SwiftShader the guard fired in 5 of 7 runs, for 5–15 sets each time. In runs 4–6 every set
+  arrived late and swapped in (the frames show the scans).
+- Lab: `?scanup=0` (stay at 1K), `?scanmax=1024`, `villar.debug.setScanUp(true)`, `villar.debug.scans.upgrades`.
+- Below 2K before eng-9: everything except the floor. Linen was really 512 (prep bug, see modeler.md).
+- No normal or roughness map: chrome, glass, mirror, TV screen, bulb, rubber, cord, paper, wax / flame,
+  cabinet-recess, lining, plant stems. Marble is map-only. These sets have no roughness map: travertine (1×1),
+  glazed ceramic, sheer, lacquer, kitchen fronts, white metal / plastic, fruit.
+- Anisotropy is 16 on every mapped texture.
+
+**3. capture() (the photo re-shoot's input).**
+- Supersampled: `ss` (default 4) jittered renders averaged, like the rest frame. The 4K capture takes 89 s instead
+  of 38 s in SwiftShader; on a real GPU about 4 × one 4K render.
+- `capture({ ss: 1 })` is the old single frame.
+- The lens look is switched off inside capture(): lens on vs off gives byte-identical JPEGs.
+
+**4. Realism: three fixes, all tiers.**
+- **Lens**, screen only: natural vignetting `(cos⁴θ)^0.22` (−0.37 EV in the corners at 74°) and 0.5 px lateral CA
+  at the corners, in the output pass after metering. Costs 2 extra fetches per pixel. `post.setLens()`,
+  `LENS` in post.js.
+- **Grounding**: the indirect specular, clearcoat and sheen are now occluded by AO × the furniture footprint;
+  before, only the diffuse was. The floor under a sideboard or bed and the bed base no longer mirror the bright
+  room. A few ALU ops and one fetch per opaque fragment. `post.setSpecOcc()`.
+- **Voile translucency**: sheers read the probe grid with the flipped normal, plus the sun through the glass.
+  In front of the window they glow instead of greying the sky. `materials.setSheerGlow()`; default 0.6.
+- **Tried and dropped:** GTAO 1.0 / 0.4 m gave darker corners, but a blotchy ghost on the wall around the floor
+  lamp in 4K captures. Satin clearcoat on walnut was not visible enough to be worth it.

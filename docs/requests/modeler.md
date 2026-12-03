@@ -333,3 +333,22 @@ nightstand `handles: 'bar-black'`; runners Kaela `pattern: 'distressed'`, Zen Al
 
 Rows 1 to 5 change the silhouette of signature pieces; 6 to 13 are detail. Photo evidence per item: the `refs` /
 `shows` of the item in `tools/twins.json`.
+
+## From engine (eng-9, 28 Nov): 2K photoscans and one fix in `tools/materials-prep.mjs`
+
+Two small edits in your prep tool (both marked `[engine, eng-9]`):
+
+1. `--sizes 2048,1024,512` (only with `--only`) overrides the sizes written for those sets. I used it to add `*_2k.jpg`
+   (albedo / normal / rough) for walnut, walnut-2, oak, oak-white, teak, leather, travertine, marble, limewash,
+   linen, bouclé, velvet, rug-pile, rug-flat and jute. The 1K and 512 files of those sets are byte-identical to
+   before (checked), except linen (see 2). `index.json`, `LICENSES.md` and `tools/materials-licences.json` were
+   rewritten by the tool. The jute entry keeps its 1K-era `mean` 0.5: its 2K level clips 1.6 % of the texels,
+   and the tool would otherwise store 0.4973. Plaster stays 1K: the paint uses only its tonal map, which is
+   low-frequency. The engine loads 2K only on the high tier, as an upgrade after ready (see engine.md, eng-9).
+2. **Bug fixed:** a source a few pixels over 2^n was halved once too often. `rough_linen` is 2048×2052, so its
+   "1k" was really 512×513 and its "512" was 256×256 on every tier. The halving loop now allows 1/64 over the
+   target size. Linen is regenerated (2K 2048×2052, 1K 1024×1026, 512 512×513) with the same mean and roughMean.
+   No other set's output changes with this rule.
+
+If you re-run the tool for any of these sets, keep `--sizes 2048,1024,512`, or the 2K entries drop out of
+`index.json`. Better: put `sizes: [2048, 1024, 512]` in SETS for them. The files are there already.

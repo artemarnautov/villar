@@ -298,15 +298,38 @@ function enqueue(job, front = false) {
 const SCAN_URL = new URL('../../assets/materials/', import.meta.url);
 let SCAN_ON = !(typeof location !== 'undefined' && /[?&]scans=0\b/.test(location.search || ''));
 let SCAN_MAX = 1024;
+// [eng-9] lab A/B: ?scanmax=1024 caps the photoscan size whatever the tier asks for (e.g. the pre-2K look on high)
+const SCAN_URL_MAX = (() => { const m = typeof location !== 'undefined' && /[?&]scanmax=(\d+)/.exec(location.search || ''); return m ? +m[1] : 0; })();
+// [eng-9] 2K is an UPGRADE: every set first loads at ≤ 1K exactly as before (the floor keeps its eager 2K), then, once
+// the engine allows it (high tier, after ready), the 2K albedo + normal of the sets in use follow one set at a time and
+// replace the 1K GL textures in place (same materials, no shader change). Any failure keeps the 1K set. Roughness
+// stays at 1K: its variation is low-frequency (the pores live in albedo + normal), and that saves 22 MB per set.
+const SCAN_EAGER = new Set(['floor-oak']);
+const SCAN_BASE_MAX = 1024;
+let UPGRADE_ON = false, UPGRADE_CB = null, UPGRADE_BUSY = false;
+const UPGRADES = [];
+const UPGRADE_STATS = { done: 0, failed: 0, skipped: 0, ms: 0, bytes: 0, ids: [] };
+/** Allow / stop the 2K upgrades (cb() after each set is on the GPU at 2K, e.g. to re-render). */
+export function setScanUpgrade(on, cb = null) { UPGRADE_ON = !!on; if (cb) UPGRADE_CB = cb; pumpUpgrades(); }
+export function scanUpgradeStats() { return { ...UPGRADE_STATS, ids: UPGRADE_STATS.ids.slice(), queued: UPGRADES.length, busy: UPGRADE_BUSY, on: UPGRADE_ON }; }
+function pumpUpgrades() {
+  if (!UPGRADE_ON || UPGRADE_BUSY || !UPGRADES.length) return;
+  const job = UPGRADES.shift();
+  UPGRADE_BUSY = true;
+  const t0 = performance.now();
+  job().then((ok) => { if (ok) { UPGRADE_STATS.done++; UPGRADE_STATS.ms += performance.now() - t0; } else UPGRADE_STATS.skipped++; },
+    (e) => { UPGRADE_STATS.failed++; console.warn('[textures] 2K upgrade kept 1K:', e && e.message); })
+    .finally(() => { UPGRADE_BUSY = false; setTimeout(pumpUpgrades, 400); });
+}
 let SCAN_INDEX = null;
 let SCAN_PENDING = 0;
 let UPLOAD = null;
-const SCAN_STATS = { sets: 0, files: 0, bytes: 0, decoded: 0, maxDecode: 0, failed: 0, uploads: 0, maxUpload: 0, ids: [] };
+const SCAN_STATS = { sets: 0, files: 0, bytes: 0, decoded: 0, maxDecode: 0, failed: 0, late: 0, uploads: 0, maxUpload: 0, ids: [] };
 /** Photoscans on/off (default on; `?scans=0` turns them off for A/B frames). */
 export function setScansEnabled(v) { SCAN_ON = !!v; }
 export function scansEnabled() { return SCAN_ON && typeof fetch === 'function' && typeof createImageBitmap === 'function'; }
 /** Largest scan size to load: 2048 high tier (where a 2K file exists), 1024 medium, 512 low. */
-export function setScanTier(maxSize) { SCAN_MAX = maxSize; }
+export function setScanTier(maxSize) { SCAN_MAX = SCAN_URL_MAX ? Math.min(maxSize, SCAN_URL_MAX) : maxSize; }
 /** fn(texture) uploads a texture now (renderer.initTexture); without it textures upload at first use. */
 export function setScanUploader(fn) { UPLOAD = fn; }
 /** Download / upload counters (QA, budgets). */
@@ -369,7 +392,15 @@ function uploadScans(list, done) {
 const SCAN_OF = new WeakMap(); // Source → { id, bundle, regen, textures: Set<Texture>, evicted }
 function trackScan(t, entry) { if (!t) return; entry.textures.add(t); SCAN_OF.set(t.source, entry); }
 /** Register a texture that shares a scan Source (call for clones made outside textures.js). */
-export function trackScanClone(orig, clone) { const e = orig && SCAN_OF.get(orig.source); if (e && clone) e.textures.add(clone); }
+export function trackScanClone(orig, clone) {
+  if (!orig || !clone) return;
+  const e = SCAN_OF.get(orig.source);
+  if (e) e.textures.add(clone);
+  else BUNDLE_OF.get(orig.source)?.__shares.push(clone); // the first swaps run before the set is registered
+}
+// [eng-9] Source → its bundle, from decode on: the 2K upgrade must move EVERY texture on a Source, including the clones
+// made by the first swaps (before registration they are not in entry.textures, so eviction leaves them as before)
+const BUNDLE_OF = new WeakMap();
 /** Scan set id of a texture (null for procedural maps). */
 export function scanIdOf(t) { return (t && SCAN_OF.get(t.source)?.id) || null; }
 const SCAN_SETS = new Map(); // id → entry (one per loaded set)
@@ -411,20 +442,39 @@ export function shareTexture(t, repeat = null, offset = null) {
  * { map, normalMap, roughnessMap, alphaMap?, tile, mean, meanRGB, roughMean, mode, done, failed, onReady(cb), ready }.
  * onReady callbacks never run if the set fails (the procedural maps stay).
  */
-export function scanTextures(id) {
-  const out = { id, scan: true, done: false, failed: false, tile: [1, 1], mean: 0.5, meanRGB: [0.5, 0.5, 0.5], roughMean: 0.5 };
+export function scanTextures(id, only = null) {
+  const out = { id, scan: true, done: false, failed: false, tile: [1, 1], mean: 0.5, meanRGB: [0.5, 0.5, 0.5], roughMean: 0.5, __shares: [] };
   const cbs = []; let resolve;
   out.ready = new Promise((r) => { resolve = r; });
   out.onReady = (cb) => { if (out.done) cb(out); else if (!out.failed) cbs.push(cb); };
   const blobs = {};
+  let upTo = null; // { size, files } of the 2K upgrade, when there is one
   SCAN_PENDING++;
-  let settled = false;
+  let settled = false, late = false;
   const finish = (ok, why) => {
-    if (settled) return; settled = true;
+    if (settled) {
+      // [eng-9] late arrival: the set missed the 90 s guard (a saturated main thread, a slow link) but did come —
+      // swap it in now instead of keeping the procedural maps for the whole session
+      if (!late) return;
+      late = false;
+      if (ok) {
+        out.done = true; SCAN_STATS.sets++; SCAN_STATS.late++; SCAN_STATS.ids.push(id + '@' + out.size);
+        for (const cb of cbs.splice(0)) { try { cb(out); } catch (e) { console.error('[textures] scan swap', id, e); } }
+        register(); // after the swaps, like the on-time path (ready.then)
+      } else {
+        out.failed = true; cbs.length = 0; SCAN_STATS.failed++;
+        console.warn('[textures] scan set', id, 'unavailable — keeping the procedural maps:', why);
+      }
+      return;
+    }
+    settled = true;
     SCAN_PENDING--;
     if (ok) {
       out.done = true; SCAN_STATS.sets++; SCAN_STATS.ids.push(id + '@' + out.size);
       for (const cb of cbs.splice(0)) { try { cb(out); } catch (e) { console.error('[textures] scan swap', id, e); } }
+    } else if (why === 'timeout') {
+      late = true; // no longer counted as pending (nothing waits on it); swapped in if it still arrives
+      console.warn('[textures] scan set', id, 'slow (> 90 s): procedural maps meanwhile, swapped in when it arrives');
     } else {
       out.failed = true; cbs.length = 0; SCAN_STATS.failed++;
       console.warn('[textures] scan set', id, 'unavailable — keeping the procedural maps:', why);
@@ -436,11 +486,14 @@ export function scanTextures(id) {
   (async () => {
     const e = (await scanIndex()).sets?.[id];
     if (!e) throw new Error('not in index.json');
-    let size = Math.min(...e.sizes);
-    for (const s of e.sizes) if (s <= SCAN_MAX && s > size) size = s;
+    const cap = SCAN_EAGER.has(id) ? SCAN_MAX : Math.min(SCAN_MAX, SCAN_BASE_MAX);
+    let size = Math.min(...e.sizes), up = 0;
+    for (const s of e.sizes) if (s <= cap && s > size) size = s;
+    for (const s of e.sizes) if (s <= SCAN_MAX && s > size && s > up) up = s;
+    if (up) upTo = { size: up, files: e.files[up] };
     const files = e.files[size];
     Object.assign(out, { tile: e.tile || [1, 1], mean: e.mean, meanRGB: e.meanRGB, roughMean: e.roughMean, mode: e.mode, size, cells: e.cells || 1 });
-    const slots = [['map', 'albedo', true], ['normalMap', 'normal', false], ['roughnessMap', 'rough', false], ['alphaMap', 'alpha', false]].filter(([, k]) => files[k]);
+    const slots = [['map', 'albedo', true], ['normalMap', 'normal', false], ['roughnessMap', 'rough', false], ['alphaMap', 'alpha', false]].filter(([s, k]) => files[k] && (!only || only.includes(s)));
     await Promise.all(slots.map(async ([slot, k, srgb]) => {
       const res = await fetch(new URL(files[k], SCAN_URL));
       if (!res.ok) throw new Error(files[k] + ' ' + res.status);
@@ -452,8 +505,9 @@ export function scanTextures(id) {
       const dt = performance.now() - t0;
       SCAN_STATS.decoded++; if (dt > SCAN_STATS.maxDecode) SCAN_STATS.maxDecode = Math.round(dt);
       out[slot] = scanTexture(bmp, srgb, e.tile || [1, 1], files[k]);
+      BUNDLE_OF.set(out[slot].source, out);
     }));
-    if (settled) return;
+    if (settled && !late) return;
     clearTimeout(timer);
     await new Promise((res) => uploadScans(slots.map(([s]) => out[s]), res));
     finish(true);
@@ -475,8 +529,9 @@ export function scanTextures(id) {
       .finally(() => { healing = null; SCAN_PENDING--; settle(); });
     return healing;
   };
-  out.ready.then(() => {
-    if (!out.done) return;
+  out.ready.then(() => { if (out.done) register(); });
+  function register() {
+    if (out.__entry) return;
     const entry = { id: id + '@' + out.size, bundle: out, regen, textures: new Set(), evicted: false };
     for (const k of ['map', 'normalMap', 'roughnessMap', 'alphaMap']) trackScan(out[k], entry);
     SCAN_SETS.set(entry.id, entry);
@@ -484,7 +539,50 @@ export function scanTextures(id) {
     regen.textures = ['map', 'normalMap', 'roughnessMap', 'alphaMap'].map((s) => out[s]).filter(Boolean);
     for (const t of regen.textures) HEAL.set(t.source, regen);
     REGEN.add(regen);
-  });
+    if (upTo) { UPGRADES.push(upgrade); pumpUpgrades(); }
+  }
+  // [eng-9] 2K upgrade of albedo + normal (+ alpha); roughness keeps its 1K map
+  const upgrade = async () => {
+    const S = [['map', 'albedo'], ['normalMap', 'normal'], ['alphaMap', 'alpha']].filter(([slot, k]) => out[slot] && upTo.files[k]);
+    if (!out.done || !S.length || healing) return false;
+    const nb = {};
+    for (const [slot, k] of S) { // one file at a time: the upgrade never competes with first-time loads for bandwidth
+      const res = await fetch(new URL(upTo.files[k], SCAN_URL));
+      if (!res.ok) throw new Error(upTo.files[k] + ' ' + res.status);
+      nb[slot] = await res.blob(); UPGRADE_STATS.bytes += nb[slot].size;
+    }
+    const entry = out.__entry;
+    if (!entry || entry.evicted) { Object.assign(blobs, nb); out.size = upTo.size; return true; } // next restore decodes the 2K blobs
+    const bm = {};
+    try { for (const [slot] of S) bm[slot] = await decodeScan(nb[slot]); } catch (e) { for (const b of Object.values(bm)) b.close?.(); throw e; }
+    if (entry.evicted || healing || !out.done) { for (const b of Object.values(bm)) b.close?.(); Object.assign(blobs, nb); out.size = upTo.size; return true; }
+    // one slot per queue slice: every tracked texture on the slot's 1K Source (shareTexture clones included) moves to
+    // a NEW Source holding the 2K bitmap (a fresh GL allocation: an untracked user of the old Source keeps 1K, never a
+    // size mismatch), the 1K GL texture is freed, the 2K one uploaded at once (the clones find it on their next bind)
+    await new Promise((res) => {
+      let i = 0;
+      enqueue({
+        step() {
+          const [slot] = S[i++];
+          const t = out[slot], old = t.source, src = new (THREE.TextureSource || THREE.Source)(bm[slot]);
+          QUIET++;
+          try { for (const c of new Set([...entry.textures, ...out.__shares])) if (c.source === old) { c.dispose(); c.source = src; c.needsUpdate = true; } } finally { QUIET--; }
+          SCAN_OF.set(src, entry); HEAL.set(src, regen); BUNDLE_OF.set(src, out);
+          if (UPLOAD) {
+            try { UPLOAD(t); } catch (e) { console.warn('[textures] 2K upload', t.name, e && e.message); }
+            if (!KEEP_CPU && typeof bm[slot].close === 'function') { t.source.data = { width: bm[slot].width, height: bm[slot].height, data: null }; bm[slot].close(); }
+          }
+          blobs[slot] = nb[slot];
+          return i >= S.length;
+        },
+        finish() { res(); },
+      }, true);
+    });
+    out.size = upTo.size;
+    UPGRADE_STATS.ids.push(id + '@' + upTo.size);
+    if (UPGRADE_CB) { try { UPGRADE_CB(id, upTo.size); } catch (e) { console.error(e); } }
+    return true;
+  };
   return out;
 }
 

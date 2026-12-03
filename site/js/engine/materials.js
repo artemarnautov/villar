@@ -222,7 +222,8 @@ export function createMaterials(renderer, { quality = 'high' } = {}) {
   const TQ = quality === 'low' ? 0.35 : quality === 'medium' ? 0.5 : 1;
   T.setTextureQuality(TQ);
   // photoscans (lever 2): 2K where a 2K file exists on high, 1K medium, 512 low; uploaded one texture per slice
-  // medium (tablets, ≤ 4 GB devices) 512: a 1 k set is ≈ 16 MB of GPU memory (R4-07); high keeps 1 k (+ the 2 k floor)
+  // medium (tablets, ≤ 4 GB devices) 512: a 1 k set is ≈ 16 MB of GPU memory (R4-07); high takes 2 k where a 2 k file
+  // exists (eng-9: floor, woods, leather, stone, limewash, linen / bouclé / velvet, rugs; roughness stays 1 k)
   T.setScanTier(quality === 'high' ? 2048 : 512);
   if (renderer && typeof renderer.initTexture === 'function') T.setScanUploader((t) => renderer.initTexture(t));
   // CPU copies are released after upload; regenerate procedurally if the GL context comes back (T4).
@@ -309,7 +310,10 @@ export function createMaterials(renderer, { quality = 'high' } = {}) {
   // on the GPU its maps replace the procedural ones in the SAME slots (no shader recompile), at the same metric scale,
   // and colour / roughness are re-derived from the scan's statistics. Clones of the material (the engine clones walls
   // and the floor) are registered too, so they swap as well.
-  const scanSet = (id) => (T.scansEnabled() ? tex('scan:' + id, () => T.scanTextures(id)) : null);
+  // [eng-9] sets only ever swapped into `map` (paint mottling, marble) do not download / upload their normal and
+  // roughness maps (at 2K that is 28 MB of GPU memory each)
+  const SCAN_ONLY = { plaster: ['map'], marble: ['map'] };
+  const scanSet = (id) => (T.scansEnabled() ? tex('scan:' + id, () => T.scanTextures(id, SCAN_ONLY[id] || null)) : null);
   const changeCbs = new Set();
   let scanVersion = 0, notifyQueued = false;
   const notify = () => {
@@ -457,6 +461,43 @@ export function createMaterials(renderer, { quality = 'high' } = {}) {
     'vec3 irradiance = dotNL * directLight.color;',
     'vec3 irradiance = dotNL * directLight.color;\n\treflectedLight.directDiffuse += saturate( - dot( geometryNormal, directLight.direction ) ) * directLight.color * BRDF_Lambert( material.diffuseColor * uLeafTint ) * uLeafTrans;'));
 
+  /**
+   * [eng-9] Voile translucency: the light arriving at the BACK of the fabric (the window: the probe grid read with the
+   * flipped normal; the sun through the glass) is scattered through it, so a sheer in front of a bright window glows
+   * like the real one instead of greying the sky. Raster only (the path tracer renders the plain material).
+   */
+  const sheerGlow = (m) => {
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, SHEER);
+      sh.fragmentShader = 'uniform float villarSheerT;\n' + sh.fragmentShader
+        .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+#if defined( RE_IndirectDiffuse ) && NUM_LIGHT_PROBE_GRIDS > 0
+	if ( villarSheerT > 0.0 ) {
+		vec3 sheerWP = ( ( vec4( geometryPosition, 1.0 ) - viewMatrix[ 3 ] ) * viewMatrix ).xyz;
+		vec3 sheerWN = - transformNormalByInverseViewMatrix( geometryNormal, viewMatrix );
+		int sheerGrid = - 1;
+		#pragma unroll_loop_start
+		for ( int i = 0; i < NUM_LIGHT_PROBE_GRIDS; i ++ ) {
+			if ( isInsideLightProbeGrid( sheerWP, sheerWN, probesMin[ i ], probesMax[ i ], probesResolution[ i ] ) ) sheerGrid = UNROLLED_LOOP_INDEX;
+		}
+		#pragma unroll_loop_end
+		#pragma unroll_loop_start
+		for ( int i = 0; i < NUM_LIGHT_PROBE_GRIDS; i ++ ) {
+			if ( sheerGrid == UNROLLED_LOOP_INDEX ) irradiance += villarSheerT * getLightProbeGridIrradiance( probesSH[ i ], probesMin[ i ], probesMax[ i ], probesResolution[ i ], sheerWP, sheerWN );
+		}
+		#pragma unroll_loop_end
+	}
+#endif`)
+        .replace('#include <lights_physical_pars_fragment>', ShaderChunkSheer());
+    };
+    m.customProgramCacheKey = () => 'villar-sheer';
+  };
+  const SHEER = { villarSheerT: { value: 0.6 } };
+  let sheerChunk = null;
+  const ShaderChunkSheer = () => sheerChunk || (sheerChunk = THREE.ShaderChunk.lights_physical_pars_fragment.replace(
+    'vec3 irradiance = dotNL * directLight.color;',
+    'vec3 irradiance = dotNL * directLight.color;\n\treflectedLight.directDiffuse += saturate( - dot( geometryNormal, directLight.direction ) ) * directLight.color * BRDF_Lambert( material.diffuseColor ) * villarSheerT;'));
+
   const physical = (p) => new THREE.MeshPhysicalMaterial(p);
   const standard = (p) => new THREE.MeshStandardMaterial(p);
 
@@ -505,6 +546,7 @@ export function createMaterials(renderer, { quality = 'high' } = {}) {
       m.roughnessMap = null; m.normalScale.set(0.5, 0.5);
       m.transparent = true; m.opacity = o.opacity ?? 0.95; m.depthWrite = false; m.userData.sheer = true;
       m.sheen = 0.6; m.sheenRoughness = 0.9; m.specularIntensity = 0.08;
+      sheerGlow(m);
     } else if (defaults.scan) {
       const [id, rough, ns] = defaults.scan;
       withScan(m, id, { scale: o.scale || 1, normalScale: ns, roughness: rough * (o.roughness ?? 1), color: relDetail });
@@ -1064,6 +1106,10 @@ export function createMaterials(renderer, { quality = 'high' } = {}) {
     onChange(fn) { changeCbs.add(fn); return () => changeCbs.delete(fn); },
     get scanVersion() { return scanVersion; },
     scanStats: () => T.scanStats(),
+    /** [eng-9] 2K upgrades of the photoscans in use (high tier): on / off (cb after each set), counters. */
+    setScanUpgrade: (on, cb) => T.setScanUpgrade(on, cb), scanUpgradeStats: () => T.scanUpgradeStats(),
+    /** [eng-9] voile translucency (0 = off; see sheerGlow). */
+    setSheerGlow: (v) => { SHEER.villarSheerT.value = v; }, get sheerGlow() { return SHEER.villarSheerT.value; },
     /** GPU residency of photoscan sets (engine sweeps unused ones, R4-07). */
     scanSets: () => T.scanSets(), scanIdOf: (t) => T.scanIdOf(t), evictScanSet: (id) => T.evictScanSet(id), restoreScanSet: (id) => T.restoreScanSet(id),
     scansEnabled: () => T.scansEnabled(),
