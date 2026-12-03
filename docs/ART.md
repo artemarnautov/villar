@@ -7,6 +7,21 @@ Three rules decide every question below:
 2. **Fewer, better.** Three right choices beat thirty. Nothing appears that a designer wouldn't have picked.
 3. **Nothing is generated twice, and nothing is generated without a place in the product.**
 
+## 0. Photo v2 (founder, 28 Nov: "it still looks like a render; it must look like a real photo or video")
+- **At rest the screen shows a re-shoot, not an edit.** The live 3D is the viewfinder while moving. When the camera
+  rests, the frame is sent as a 3D previsualisation and the model is asked to *re-shoot that apartment* as an
+  unretouched interiors photograph: same camera, layout and products, real light and materials (`buildPrompt`, v2).
+- **Model: Kling Image 4.0** (`kling-image/v4.0/edit`, inputs addressed as `@image_N`). Tested on one frame against
+  Grok Imagine 2.0, Seedream 5.0 Pro and Qwen Image 3: the only one that reads as a real photograph *and* keeps the
+  framing (Seedream recomposes, Qwen has no 2:1/21:9, Grok keeps the CG look). 4K costs the same as 2K: ≈ $0.094.
+- **References: furniture before textiles, up to 9.** Without a product photo the model reinvents the item (the cognac
+  armchair became a white one while curtains and bedding held the slots).
+- **Presets only (founder, 28 Nov).** Visitors never trigger a generation. The coordinator walks the named views ×
+  times × styles in a pilot session (`villarPhoto.debug.prepare()` → `prepare` op → `preset` job) and every visitor
+  gets the stored 4K photo for that view instantly; a 2K screen is served the 4K photo.
+- **Living photo.** A `loop` job with `params.src` animates a stored photo (Kling O3 first = last frame, 5 s,
+  1080p ≈ $0.43): only air and light move. One made for Entry/day; not yet in the product.
+
 ## 1. Token economy ($30 balance)
 - **Ladder.** T0 free (stub provider, `diag`). T1 draft: Nano Banana 2.1 at 1K. T2 final: 2K. T3 hero: Nano Banana Pro at 2K/4K, only for the window plate and the opening shot of each style.
 - **A prompt version is tested on 3 canonical frames (T1) before it goes anywhere else.** A new version invalidates no cache until the coordinator approves it.
