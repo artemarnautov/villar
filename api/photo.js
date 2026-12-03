@@ -115,7 +115,7 @@ function describe(it) {
 
 // Light per time of day for the re-shoot (prompt v2): where the light falls is taken from the frame itself.
 const REAL_LIGHT = {
-  morning: 'Soft early-morning daylight from the window, gentle long shadows and soft bounce light filling the room.',
+  morning: 'Low early-morning sun through the window: long, cool-warm sun patches and long soft shadows exactly where they are in image 1, fresh soft bounce light filling the room.',
   day: 'Bright midday sun comes through the window and draws crisp warm sun patches with soft-edged shadows on the floor and furniture, exactly where they are in image 1; soft bounce light fills the room.',
   golden: 'Low golden-hour sun through the window: long warm sun patches and soft long shadows exactly where they are in image 1, warm highlights, the room glowing.',
   evening: 'Blue hour: the deep blue evening sky outside the window (only where image 1 has a window); inside, warm 2700 K lamps and downlights are on and make soft pools of light exactly where they are in image 1, while walls and ceiling keep their detail.',
