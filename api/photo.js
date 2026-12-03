@@ -639,7 +639,7 @@ export default async function handler(req, res) {
   const { body, error: bodyErr } = await readJson(req, MAX_BODY);
   if (bodyErr) return send(res, bodyErr === 'too_large' ? 413 : 400, { error: bodyErr });
   if (!body || typeof body !== 'object' || body.v !== 1) return send(res, 400, { error: 'bad_request' });
-  const op = ['lookup', 'develop', 'poll', 'reject'].includes(body.op) ? body.op : null;
+  const op = ['lookup', 'develop', 'poll', 'reject', 'prepare'].includes(body.op) ? body.op : null;
   if (!op) return send(res, 400, { error: 'bad_request' });
   const ip = clientIp(req);
   const ipH = ipHash(ip);
@@ -698,6 +698,19 @@ export default async function handler(req, res) {
   const frameSize = frame && sniff(frame) === 'image/jpeg' ? jpegSize(frame) : null;
   if (!frameSize || frameSize.width < 64 || frameSize.height < 64 || Math.max(frameSize.width, frameSize.height) > MAX_EDGE) return send(res, 400, { error: frame && frame.length >= MAX_FRAME ? 'too_large' : 'bad_request' });
   const items = cleanItems(body.items, st);
+  // ---- prepare (pilot sessions only): keep the frame and queue a re-shoot as an admin job, answer at once; the
+  //      coordinator walks the named views and the queue develops them in parallel (the result lands under the
+  //      same key a visitor's lookup asks for)
+  if (op === 'prepare') {
+    if (!session || !liveConfig().pilots.has(session)) return send(res, 200, { error: 'lookup_only' });
+    const found = await lookup(db, keys);
+    if (found.row || found.pending) return send(res, 200, { queued: false, have: true, key: keys[0] });
+    try {
+      await saveFrame(db, keys[0], frame, st, items);
+      await db.call('/rest/v1/photo_jobs', { method: 'POST', body: JSON.stringify({ kind: 'preset', params: { from: keys[0], size: st.size, model: primary } }), headers: { 'content-type': 'application/json', prefer: 'return=minimal' } });
+    } catch (e) { console.error(`[photo] prepare failed: ${e.message}`); return send(res, 200, { error: 'store_failed' }); }
+    return send(res, 200, { queued: true, key: keys[0] });
+  }
   if (!admin && (developLimitedIp(ipH) || (session && developLimitedSession(session)))) return send(res, 200, { error: 'rate_limited' });
 
   const found = await lookup(db, keys);

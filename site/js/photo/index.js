@@ -446,7 +446,24 @@ export async function mountPhoto({ root, store, stage }) {
   const api = {
     get phase() { return S.phase; },
     goLive,
-    debug: { S, local, noRetry, transport, status, guard: GUARD, fitAspect },
+    debug: {
+      S, local, noRetry, transport, status, guard: GUARD, fitAspect,
+      /** Coordinator only (a pilot session): capture this view and queue its re-shoot on the server, without waiting. */
+      async prepare() {
+        const v = engine();
+        if (!v || typeof transport.prepare !== 'function') return { error: 'no-engine' };
+        const cur = currentState(v);
+        if (!cur) return { error: 'no-state' };
+        const cap = await capture(v, cur.fit);
+        if (!cap) return { error: 'capture' };
+        const items = cap.items || await visibleItems(v, itemOf).catch(() => []);
+        let blob = cap.blob || await toJpeg(cap.canvas, 0.88);
+        if (blob && blob.size > 1.45 * 1024 * 1024) blob = await toJpeg(cap.canvas, 0.78);
+        if (!blob) return { error: 'encode' };
+        const r = await transport.prepare(cur.state, items.slice(0, 24).map((x) => ({ id: x.id, area: x.area })), blob);
+        return { ...r, state: cur.stateKey };
+      },
+    },
     dispose() { clearInterval(timer); layer.remove(); label.remove(); },
   };
   window.villarPhoto = api;

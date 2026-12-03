@@ -58,6 +58,10 @@ export function createServerTransport() {
       const frame = await blobToDataUrl(frameBlob);
       return post({ v: 1, op: 'develop', session, state, items, frame }, { timeoutMs: 62000 });
     },
+    async prepare(state, items, frameBlob) { // pilot sessions only (the server refuses others)
+      const frame = await blobToDataUrl(frameBlob);
+      return post({ v: 1, op: 'prepare', session, state, items, frame }, { timeoutMs: 30000 });
+    },
     poll: (key) => post({ v: 1, op: 'poll', session, key }, { timeoutMs: 30000 }),
     reject: (key, score) => post({ v: 1, op: 'reject', session, key, score }, { timeoutMs: 8000 }),
   };
