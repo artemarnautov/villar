@@ -701,13 +701,14 @@ export default async function handler(req, res) {
   // ---- prepare (pilot sessions only): keep the frame and queue a re-shoot as an admin job, answer at once; the
   //      coordinator walks the named views and the queue develops them in parallel (the result lands under the
   //      same key a visitor's lookup asks for)
+  // presets are developed at 4K whatever screen prepared them (the key's size is found either way: lookup fallback)
   if (op === 'prepare') {
     if (!session || !liveConfig().pilots.has(session)) return send(res, 200, { error: 'lookup_only' });
     const found = await lookup(db, keys);
     if (found.row || found.pending) return send(res, 200, { queued: false, have: true, key: keys[0] });
     try {
       await saveFrame(db, keys[0], frame, st, items);
-      await db.call('/rest/v1/photo_jobs', { method: 'POST', body: JSON.stringify({ kind: 'preset', params: { from: keys[0], size: st.size, model: primary } }), headers: { 'content-type': 'application/json', prefer: 'return=minimal' } });
+      await db.call('/rest/v1/photo_jobs', { method: 'POST', body: JSON.stringify({ kind: 'preset', params: { from: keys[0], size: '4K', model: primary } }), headers: { 'content-type': 'application/json', prefer: 'return=minimal' } });
     } catch (e) { console.error(`[photo] prepare failed: ${e.message}`); return send(res, 200, { error: 'store_failed' }); }
     return send(res, 200, { queued: true, key: keys[0] });
   }
