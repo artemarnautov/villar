@@ -19,8 +19,27 @@ Three rules decide every question below:
 - **Presets only (founder, 28 Nov).** Visitors never trigger a generation. The coordinator walks the named views ×
   times × styles in a pilot session (`villarPhoto.debug.prepare()` → `prepare` op → `preset` job) and every visitor
   gets the stored 4K photo for that view instantly; a 2K screen is served the 4K photo.
-- **Living photo.** A `loop` job with `params.src` animates a stored photo (Kling O3 first = last frame, 5 s,
-  1080p ≈ $0.43): only air and light move. One made for Entry/day; not yet in the product.
+- **Living photo.** A `loop` job with `params.src` animates a stored photo (Kling O3 pro, first = last frame, 5 s,
+  2212 × 936 ≈ $0.43): only air and light move. A lookup hit carries it (`video`); the layer plays it muted, inline,
+  over the still once the still has landed (never on reduced motion / Save-Data), and stops on any input.
+  Made for the opening shot of each style only.
+
+### 0.1 Presets that every visitor hits (3 Dec)
+- **One frame shape per device class.** The stage is 21:9 from 1000 px up and 3:4 on upright phones (css); the key's
+  aspect snaps to 2.33 / 0.75 within 2 %. Tablets in portrait and phones on their side keep the live 3D only.
+- **A named view at rest is keyed by its name** (`v:<view>;a:<aspect>;m:<cut>`): the view is still selected, nothing is
+  focused, the camera is within 3 cm / 0.4° of where the view lands. Float poses split one view into several keys.
+- **Prepared headless.** `tools/prep-presets.mjs` drives production in headless Chrome (SwiftShader, default tier) in a
+  pilot session: style → time → view, waits for the canonical key, calls `prepare`. The page's own photo loop is off
+  in that session. `prepare` skips a view that has a photo at either size and always develops at 4K.
+- **No product references for presets** (`photo_config.prepare = { "refs": false }`). With references Kling
+  re-composed half of the close views (zoomed out ~10-18 %, completed cut items, swapped a sofa): edge F1 0.42-0.65
+  against the frame. From the frame alone the same views land at 0.87-0.96 and still read as photographs.
+- **Every preset is checked against its frame** (offline replica of the guard, tools in the coordinator's sandbox):
+  F1 ≥ 0.80 and no tile under 0.3, then by eye. A failure is re-shot with `params.variant` (another seed and a
+  fresh idempotency key: the same key replays the same picture).
+- **Guard tiles:** a tile counts only with ≥ 3 % of the frame's edges (one stray line at the border vetoed an F1 0.94
+  photo).
 
 ## 1. Token economy ($30 balance)
 - **Ladder.** T0 free (stub provider, `diag`). T1 draft: Nano Banana 2.1 at 1K. T2 final: 2K. T3 hero: Nano Banana Pro at 2K/4K, only for the window plate and the opening shot of each style.
