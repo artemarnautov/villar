@@ -295,8 +295,8 @@ function webhookUrl(req) {
  * Only models that can return exactly the frame's aspect ratio are tried (another shape would fail the client's
  * structural check, and that photo would be paid for nothing).
  */
-async function develop({ req, auth, db, st, items, frame, frameSize, frameUrl = null, tier, session, ipH, t0, admin, named = null, dry = false, trace = [], limitUsd = null, head = null, noRefs = false, variant = 0 }) {
-  const exp = head ? `x:${sha256(head).slice(0, 16)}${noRefs ? ':n' : ''}` : null;
+async function develop({ req, auth, db, st, items, frame, frameSize, frameUrl = null, tier, session, ipH, t0, admin, named = null, dry = false, trace = [], limitUsd = null, head = null, noRefs = false, variant = 0, expTag = '' }) {
+  const exp = head ? `x:${sha256(head + expTag).slice(0, 16)}${noRefs ? ':n' : ''}` : null;
   const avail = usable(req);
   let models = pickModels(tier, avail, named);
   const ab = !named && tier === 'default' ? abModel(keyFor((models[0] || { id: 'none' }).id, st)) : null;
@@ -448,7 +448,10 @@ async function runHeroJob(db, job, { req, t0, trace }) {
     }
   }
   const meta = await fetch(db.publicUrl(`frames/${from}.json`)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  const frame = await fetch(db.publicUrl(`frames/${from}.jpg`)).then((r) => (r.ok ? r.arrayBuffer() : null)).then((b) => (b ? Buffer.from(b) : null)).catch(() => null);
+  // experiments: params.src (a stored photo) is image 1 instead of the frame — a second pass over a re-shoot
+  const src = typeof p.src === 'string' && /^(preset|v1)\/[a-f0-9]{2}\/[a-f0-9]{64}-[a-f0-9]{8}\.jpg$/.test(p.src) ? p.src : null;
+  const framePath = src || `frames/${from}.jpg`;
+  const frame = await fetch(db.publicUrl(framePath)).then((r) => (r.ok ? r.arrayBuffer() : null)).then((b) => (b ? Buffer.from(b) : null)).catch(() => null);
   if (!meta?.state || !frame) throw new GatewayError('rejected', `${job.kind}: frame ${from.slice(0, 12)} not found in Storage`);
   const { state: st, error } = cleanState({ ...meta.state });
   if (error) throw new GatewayError('rejected', `${job.kind}: stored state invalid`);
@@ -456,7 +459,8 @@ async function runHeroJob(db, job, { req, t0, trace }) {
   const frameSize = jpegSize(frame);
   const items = cleanItems(meta.items, st);
   const head = typeof p.prompt === 'string' && p.prompt.length >= 40 && p.prompt.length <= 4000 ? p.prompt : null; // experiments only
-  const out = await develop({ req, auth: authToken(req), db, st, items, frame, frameSize, frameUrl: db.publicUrl(`frames/${from}.jpg`), tier, session: null, ipH: null, t0, admin: true, named: p.model || null, dry: p.dry === true, trace, limitUsd: jobUsd(p.maxUsd), head, noRefs: p.refs === false, variant: Number.isInteger(p.variant) && p.variant > 0 && p.variant < 100 ? p.variant : 0 });
+  if (src && !head) throw new GatewayError('rejected', `${job.kind}: params.src is for experiments (with params.prompt) only`);
+  const out = await develop({ req, auth: authToken(req), db, st, items, frame, frameSize, frameUrl: db.publicUrl(framePath), tier, session: null, ipH: null, t0, admin: true, named: p.model || null, dry: p.dry === true, trace, limitUsd: jobUsd(p.maxUsd), head, noRefs: p.refs === false, variant: Number.isInteger(p.variant) && p.variant > 0 && p.variant < 100 ? p.variant : 0, expTag: src ? `|src:${src}` : '' });
   if (out.dry) return { done: true, result: { dry: true, from, estimates: out.estimates }, cost: 0 };
   if (out.pending) return { pending: true, result: { key: out.key, model: out.model, estimate: out.usd ?? null, request_id: out.request_id || null } };
   return { done: true, result: { key: out.key, url: out.url, model: out.model, usd: out.usd ?? null, request_id: out.request_id || null }, cost: out.usd ?? null };

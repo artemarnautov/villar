@@ -554,7 +554,9 @@ async function hfGenerate({ model, prompt, images = [], aspectRatio = null, imag
     urls.push(b ? (dry ? 'https://example.com/frame.jpg' : await hfUpload(b, 'image/jpeg')) : im.url);
   }
   const body = hfBody(model, { prompt, urls, aspectRatio, imageSize, seed, quality });
-  const estimate = await hfEstimate(path, body, model.id);
+  // a model priced by tokens has no /estimate price: photo_config.cost gives its per-size price (estimate false)
+  const fixed = model.estimate === false ? Number(model.cost?.[imageSize] ?? model.cost?.['2K']) : NaN;
+  const estimate = Number.isFinite(fixed) && fixed >= 0 ? fixed : await hfEstimate(path, body, model.id);
   if (dry) return { dry: true, estimate, path, body: { ...body, prompt: `${body.prompt.slice(0, 60)}…` } };
   if (estimate > maxCost) { const e = new GatewayError('too_expensive', `Higgsfield ${model.id}: estimate $${estimate} is over the limit $${maxCost} (photo_config caps.maxUsd, or the job's maxUsd)`, 0, 'higgsfield'); e.detail = `estimate ${estimate} > limit ${maxCost}`; throw e; }
   const q = webhook ? `?hf_webhook=${encodeURIComponent(webhook)}` : '';
