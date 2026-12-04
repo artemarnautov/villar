@@ -139,6 +139,7 @@ export function modelConfig(id) {
     if (typeof o.quality === 'string' && /^[a-z]{2,10}$/.test(o.quality)) m.quality = o.quality;
     if (o.extra && typeof o.extra === 'object') m.extra = { ...(m.extra || {}), ...o.extra };
     if (o.refAt === true) m.refAt = true; // the model addresses its inputs as @image_N (Kling Image)
+    if (o.prompt === 'real') m.prompt = 'real'; // the short "turn this render into a real photograph" prompt (Seedream)
   }
   const c = obj(cfg.cost[id]) || jsonEnv('PHOTO_COST')[id];
   if (c && typeof c === 'object') { m.cost = { ...m.cost, ...c }; m.estimate = false; }

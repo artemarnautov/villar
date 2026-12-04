@@ -124,7 +124,29 @@ const REAL_LIGHT = {
  * The instruction (ART §2, prompt version v1): the fixed skeleton, then fixed style / light / grade vocabulary, then
  * one line per reference item. Supplier names never appear: names, colours and materials come from the public catalog.
  */
-export function buildPrompt({ time, style = null, refs, inline = false, closeUp = false, head = null, at = false }) {
+// The short prompt for models that re-imagine more freely (Seedream 5 Pro): a long list of constraints makes them add
+// what it names (a mirror, a TV, a window), so it names nothing that is not in every room. Light per time of day; the
+// window is mentioned only in views that see it (dining has none).
+const REAL_SHORT_LIGHT = {
+  morning: (w) => `low early-morning sun${w ? ' from the window' : ''} with long soft shadows and fresh soft light`,
+  day: (w) => `natural daylight${w ? ' from the window' : ''} with soft falloff and deep soft shadows`,
+  golden: (w) => `warm low golden-hour sun${w ? ' from the window' : ''} with long warm sun patches and soft shadows`,
+  evening: (w) => `the evening: ${w ? 'deep blue dusk outside the window, ' : ''}the room lit by its warm lamps with soft pools of light and deep soft shadows`,
+};
+const VIEWS_WITH_WINDOW = new Set(['eye', 'living', 'bed', 'window']);
+export function realPrompt({ time, pose = '' }) {
+  const view = /^v:([a-z]+);/.exec(pose)?.[1];
+  const light = (REAL_SHORT_LIGHT[time] || REAL_SHORT_LIGHT.day)(!view || VIEWS_WITH_WINDOW.has(view));
+  return [
+    'Turn image 1, a 3D render of a room in an apartment, into a real photograph of the same room, as if taken by a photographer in a real apartment.',
+    'Keep the exact camera angle, framing and field of view - do not zoom out, do not widen, do not crop - and keep every piece of furniture, artwork and decor that is in image 1 in the same place, with the same size, shape and colour. Do not add any object.',
+    `Make everything look real: plush upholstery with natural creases and soft, slightly squashed cushions, real fabric drape, real wood grain and leather, ${light}, true-to-life colour and exposure of a real camera.`,
+    'Photorealistic, indistinguishable from a real photograph. No text, no watermark.',
+  ].join(' ');
+}
+
+export function buildPrompt({ time, style = null, refs, inline = false, closeUp = false, head = null, at = false, mode = null, pose = '' }) {
+  if (mode === 'real' && !head) return realPrompt({ time, pose });
   const I = (n) => (at ? `@image_${n}` : `image ${n}`);
   const lens = closeUp ? '85 mm lens at f/2.8 with the room softly out of focus behind the item' : '24 mm lens at f/8';
   const lines = head ? [head] : [
@@ -319,7 +341,7 @@ async function develop({ req, auth, db, st, items, frame, frameSize, frameUrl = 
     used.set(model.id, refs);
     const key = keyFor(model.id, st, exp);
     return {
-      auth, prompt: buildPrompt({ time: st.time, style: st.style, refs, inline: model.provider === 'higgsfield', closeUp: /;o:/.test(st.pose), head, at: model.refAt === true }),
+      auth, prompt: buildPrompt({ time: st.time, style: st.style, refs: model.prompt === 'real' && !head ? [] : refs, inline: model.provider === 'higgsfield', closeUp: /;o:/.test(st.pose), head, at: model.refAt === true, mode: model.prompt || null, pose: st.pose }),
       images: [frameImg, ...refs], aspectRatio: model.aspects ? st.aspect : null, imageSize: bestSize(model, st.size),
       width: frameSize.width, height: frameSize.height, timeoutMs: Math.max(5000, Math.min(45_000, deadlineAt - Date.now() - 3000)),
       // variant (admin re-shoot of the same view): another seed and a fresh idempotency key — the same key always
@@ -725,7 +747,9 @@ export default async function handler(req, res) {
   // presets are developed at 4K whatever screen prepared them (the key's size is found either way: lookup fallback)
   if (op === 'prepare') {
     if (!session || !liveConfig().pilots.has(session)) return send(res, 200, { error: 'lookup_only' });
-    const found = await lookup(db, lookupKeys); // a 4K preset answers a 2K screen too: never develop the view twice
+    // the primary model's photo at either size (a 4K preset answers a 2K screen too); an older model's photo does not
+    // count, so switching the primary model re-prepares every view
+    const found = await lookup(db, [keyFor(primary, st), keyFor(primary, other)]);
     if (found.row || found.pending) return send(res, 200, { queued: false, have: true, key: keys[0] });
     try {
       await saveFrame(db, keys[0], frame, st, items);
